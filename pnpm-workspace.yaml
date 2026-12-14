@@ -1,0 +1,6 @@
+packages:
+  - "cli"
+allowBuilds:
+  esbuild: true
+onlyBuiltDependencies:
+  - "esbuild"

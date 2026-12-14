@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata from this file."
+title: "Vexzha"
+abstract: "Vexzha - Sub-5MB Universal Media Downloader App, 15 Offline Tools Suite, CLI, and Cloak-Waguri Companion Engine"
+type: software
+authors:
+  - alias: "ZxAlif-ID"
+repository-code: "https://github.com/ZxAlif-ID/vexzha"
+license: "Apache-2.0"
+version: "0.1.0-alpha.1" # x-release-please-version
+date-released: "2026-12-14"
+keywords:
+  - "downloader"
+  - "android"
+  - "capacitor"
+  - "cli"
+  - "media-tools"
+  - "privacy"
+  - "offline-tools"
+  - "universal-downloader"
+  - "youtube-community"
+  - "open-source"

@@ -1,0 +1,19 @@
+name: Feature or Extractor Request
+description: Suggest a new platform extractor, offline tool, or enhancement
+title: "[feat]: "
+labels: ["type: feature"]
+body:
+  - type: input
+    id: domain
+    attributes:
+      label: Target Platform / Domain or Tool
+      placeholder: "e.g., YouTube Community Polls, Pixiv Ugoira, EXIF Scrubber"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Expected Behavior
+      description: Describe the media types (video, audio, carousel, community post, PDF) and expected output.
+    validations:
+      required: true

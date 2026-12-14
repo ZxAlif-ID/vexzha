@@ -1,0 +1,112 @@
+name: Vexzha CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  test-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile --allow-build=esbuild || pnpm install --allow-build=esbuild
+
+      - name: Verify scraper bundle freshness
+        run: npm run check:scrapers
+
+      - name: Run Node test suite
+        run: npm test
+
+      - name: Run Sub-5MB size budget audit
+        run: npm run audit:size
+
+      - name: Run Python companion unit tests
+        run: |
+          python -m py_compile companion/engine.py companion/server.py
+          python -m unittest discover -s test -p "test_companion*.py" -v
+
+      - name: Zero-leak hygiene check
+        run: node scripts/check-hygiene.mjs
+
+  build-android-apk:
+    needs: test-and-lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Install dependencies & sync Capacitor
+        run: |
+          pnpm install --frozen-lockfile --allow-build=esbuild || pnpm install --allow-build=esbuild
+          npx cap sync android
+
+      - name: Build R8 ABI-split Release APKs
+        run: |
+          gradle -p android assembleRelease --stacktrace
+          ls -lh android/app/build/outputs/apk/release/*.apk
+
+      - name: Enforce hard < 5 MB APK ceiling
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+          apks = list(Path("android/app/build/outputs/apk/release").glob("*.apk"))
+          if not apks:
+              raise SystemExit("ERROR: No release APKs produced")
+          limit = 5 * 1024 * 1024
+          for apk in apks:
+              sz = apk.stat().st_size
+              print(f"{apk.name}: {sz:,} bytes ({sz / (1024 * 1024):.2f} MB)")
+              if sz >= limit:
+                  raise SystemExit(f"FAIL: {apk.name} exceeds 5.00 MB hard ceiling ({sz} >= {limit})")
+          EOF
+
+      - name: Upload Release Split APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: vexzha-release-apks
+          path: android/app/build/outputs/apk/release/*.apk
+          retention-days: 14

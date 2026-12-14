@@ -1,0 +1,36 @@
+name: Bug Report
+description: Report a defect in Vexzha (Android APK, Web UI, CLI, or Scrapers)
+title: "[bug]: "
+labels: ["type: bug", "status: needs-repro"]
+body:
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      options:
+        - Android APK
+        - Web / PWA
+        - Node CLI
+        - Python Companion
+        - Cloak-Waguri Bridge
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App / CLI Version
+      placeholder: "v0.1.0-alpha.1"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction Steps
+      description: Please share the public URL type (without private tokens) and exact steps to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic Output / Error Message
+      description: Paste output from Settings -> Diagnostics or `vexzha doctor`.

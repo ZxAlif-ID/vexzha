@@ -1,0 +1,13 @@
+{
+  "name": "@zxalif/vexzha",
+  "version": "0.1.0-alpha.1",
+  "description": "Vexzha CLI - Universal Media Downloader & PDF Exporter",
+  "type": "module",
+  "bin": {
+    "vexzha": "./index.js"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  }
+}

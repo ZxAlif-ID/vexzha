@@ -1,0 +1,49 @@
+# Secrets & Credentials
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+auth.json
+credentials.json
+secrets.json
+
+# OS / IDE Junk
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/sftp.json
+*.log
+
+# Node.js / Frontend / Capacitor
+node_modules/
+dist/
+coverage/
+.hallmark/
+android/app/src/main/assets/
+android/capacitor.settings.gradle
+android/app/capacitor.build.gradle
+android/capacitor-cordova-android-plugins/
+ios/
+
+# Python Companion
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+companion/downloads/
+companion/data/
+*.db
+*.sqlite3
+
+# Android / Gradle
+.gradle/
+local.properties
+build/
+**/build/
+*.apk
+*.aab
+*.ipa

@@ -1,0 +1,12 @@
+{
+  "appId": "com.vexzha.app",
+  "appName": "Vexzha",
+  "webDir": "public",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true,
+    "captureInput": true
+  }
+}

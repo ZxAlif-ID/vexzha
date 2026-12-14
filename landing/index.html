@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-palette="cobalt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Vexzha is a sub-5MB universal media downloader with 15 offline tools, cross-platform CLI, and Cloak-Waguri bypass.">
+  <link rel="icon" type="image/svg+xml" href="../public/favicon.svg">
+  <title>Vexzha: Universal Media Downloader under 5 MB</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <a class="brand-mark" href="#top">
+        <span class="brand-badge" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5l8 14 8-14"/><path d="M9 5l3 5.5L15 5"/></svg>
+        </span>
+        <span>Vexzha</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary sections">
+        <a class="nav-link" href="#platforms">Platforms</a>
+        <a class="nav-link" href="#moments">Capabilities</a>
+        <a class="nav-link" href="#compare">Compare</a>
+        <a class="nav-link" href="#download">Download</a>
+      </nav>
+
+      <div class="cluster">
+        <button type="button" class="key key--sm" id="btn-field-toggle" aria-pressed="true">Pause field</button>
+        <button type="button" class="key key--sm" id="btn-theme-toggle" aria-pressed="false">Dark</button>
+        <a class="key key--primary key--sm" href="../public/index.html">Launch app</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero-band">
+      <canvas class="ascii-canvas" id="cobalt-field" aria-hidden="true"></canvas>
+      <div class="container hero-inner">
+        <div class="hero-copy">
+          <h1 class="hero-headline">Save any stream, post, or gallery.</h1>
+          <p class="lead">Sub-5 MB universal downloader with 15 offline tools and Cloak-Waguri bypass.</p>
+          <div class="hero-actions">
+            <a class="key key--primary" href="../public/index.html">Try live web app</a>
+            <a class="key" href="../mockups/design-system.html">Inspect mockups</a>
+          </div>
+          <div class="hero-counter-row">
+            <div class="counter-cell">
+              <div class="counter-num">&lt; 5 MB</div>
+              <div class="muted">R8 split Android APK</div>
+            </div>
+            <div class="counter-cell">
+              <div class="counter-num">50+ / 1,800+</div>
+              <div class="muted">Direct and Companion domains</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="cut workbench-card">
+          <div class="row-item">
+            <strong>Live extractor router</strong>
+            <span class="status-inline status-inline--accent" id="sim-engine-badge">youtube_community</span>
+          </div>
+          <div class="chip-row" role="group" aria-label="Sample URL presets">
+            <button type="button" class="chip" data-sample="yt-post" aria-pressed="true">YouTube Post</button>
+            <button type="button" class="chip" data-sample="tt-photo" aria-pressed="false">TikTok Slideshow</button>
+            <button type="button" class="chip" data-sample="ig-carousel" aria-pressed="false">Instagram Carousel</button>
+            <button type="button" class="chip" data-sample="pin-board" aria-pressed="false">Pinterest Pin</button>
+            <button type="button" class="chip" data-sample="adult-gated" aria-pressed="false">18+ Vault</button>
+          </div>
+          <input class="input mono" id="sim-url-input" type="url" value="https://youtube.com/post/Ugkxyb27dsQHceMnhcfUR8x9BlaibyDIPZB4" aria-label="Sample URL">
+          <div class="cut cut--subtle cut-pad stack-xs" id="sim-output">
+            <strong id="sim-title">YouTube Community Post Extractor</strong>
+            <p class="muted" id="sim-detail">Extracts post text, multi-image carousels, poll vote bars, and exports clean PDFs.</p>
+          </div>
+          <div class="cli-box">
+            <code class="mono" id="cli-snippet">node cli/index.js "https://youtube.com/post/Ugkxyb27dsQHceMnhcfUR8x9BlaibyDIPZB4" -p</code>
+            <button type="button" class="key key--sm" id="btn-copy-cli">Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section-band" id="platforms">
+      <div class="container">
+        <div class="section-head">
+          <div class="stack-xs">
+            <h2>Every major platform and long-tail host</h2>
+            <p class="lead">Clean-room extractors execute locally over OkHttp with zero tracking.</p>
+          </div>
+        </div>
+        <div class="matrix-grid">
+          <div class="matrix-cell"><strong>YouTube &amp; Community Posts</strong><span class="muted">Videos, Shorts, Playlists, /post/Ugkx text, polls, carousels</span></div>
+          <div class="matrix-cell"><strong>Social &amp; Short Video</strong><span class="muted">TikTok slideshows, Instagram Reels/Carousels, Threads, X, Facebook</span></div>
+          <div class="matrix-cell"><strong>Music &amp; Stems</strong><span class="muted">Spotify, Apple Music, SoundCloud HLS, Bandcamp albums</span></div>
+          <div class="matrix-cell"><strong>Boards, Manga &amp; Asian Media</strong><span class="muted">Pinterest, Pixiv Ugoira, Bilibili, RedNote, Danbooru, MangaDex</span></div>
+          <div class="matrix-cell"><strong>18+ Age-Gated Domains</strong><span class="muted">Hidden behind local Age Gate and SHA-256 PIN/biometric Vault</span></div>
+          <div class="matrix-cell"><strong>Cloak-Waguri &amp; Companion</strong><span class="muted">Automatic Cloudflare/WAF solver plus yt-dlp/gallery-dl bridge</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section-band section-band--subtle" id="moments">
+      <div class="container stack-lg">
+        <div class="section-head">
+          <div class="stack-xs">
+            <h2>Built-in 15-tool utility suite</h2>
+            <p class="lead">Inspect all fifteen offline media, PDF, lookup, and privacy utilities.</p>
+          </div>
+          <div class="tray" role="group" aria-label="Tool category filter">
+            <button type="button" class="tray-btn" data-tool-cat="offline" aria-pressed="true">Offline media</button>
+            <button type="button" class="tray-btn" data-tool-cat="pdf" aria-pressed="false">PDF suite</button>
+            <button type="button" class="tray-btn" data-tool-cat="network" aria-pressed="false">Network &amp; bypass</button>
+          </div>
+        </div>
+        <div class="cut cut-pad" id="tool-moment-panel"></div>
+      </div>
+    </section>
+
+    <section class="section-band" id="compare">
+      <div class="container stack-md">
+        <h2>Before and after</h2>
+        <div class="cut">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>Mori baseline</th>
+                <th>Vexzha</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>Android release footprint</td><td class="num">3.56 MB</td><td class="num">2.7 to 3.9 MB (hard &lt; 5 MB gate)</td></tr>
+              <tr><td>YouTube Community Posts &amp; polls</td><td>Not supported</td><td>Full text, polls, carousel, PDF</td></tr>
+              <tr><td>Built-in utility tools</td><td class="num">12 tools</td><td class="num">15 tools (+ EXIF, HLS, Waguri)</td></tr>
+              <tr><td>WAF &amp; anti-bot escalation</td><td>Manual retry</td><td>Cloak-Waguri 4-stage pipeline</td></tr>
+              <tr><td>License</td><td>GPL-3.0</td><td>Apache-2.0 clean-room</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section-band section-band--subtle" id="download">
+      <div class="container">
+        <div class="cut cut-pad result-grid result-grid--media">
+          <div class="stack-xs">
+            <h2>Run Vexzha anywhere</h2>
+            <p class="lead">Use the Android APK, browser PWA, Node CLI, or Python Companion.</p>
+          </div>
+          <div class="cluster">
+            <a class="key key--primary" href="../public/index.html">Open Web App</a>
+            <a class="key" href="../mockups/design-system.html">Design Workbench</a>
+            <a class="key" href="../docs/DESIGN.md">Read Spec</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer-band">
+    <div class="container footer-cols">
+      <div class="stack-xs">
+        <strong>Vexzha</strong>
+        <span class="muted">Apache-2.0 clean-room media workstation.</span>
+      </div>
+      <div class="stack-xs">
+        <strong>App</strong>
+        <ul class="footer-list">
+          <li><a href="../public/index.html">Web &amp; Mobile Shell</a></li>
+          <li><a href="../mockups/design-system.html">Mockup Workbench</a></li>
+        </ul>
+      </div>
+      <div class="stack-xs">
+        <strong>Documentation</strong>
+        <ul class="footer-list">
+          <li><a href="../docs/DESIGN.md">Architecture Spec</a></li>
+          <li><a href="../PRIVACY.md">Privacy Policy</a></li>
+          <li><a href="../GUIDE.md">User Guide</a></li>
+        </ul>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

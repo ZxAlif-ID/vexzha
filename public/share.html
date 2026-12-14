@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en" dir="ltr" data-theme="light" data-palette="cobalt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Vexzha Android Quick Save share overlay.">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <title>Vexzha Quick Save</title>
+  <link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+  <main class="container" style="padding-block: var(--space-lg); max-inline-size: 520px;">
+    <article class="cut cut-pad stack-md">
+      <div class="row-item">
+        <strong>Vexzha Quick Save</strong>
+        <span class="status-inline status-inline--accent">Share overlay</span>
+      </div>
+      <div id="share-status" class="stack-xs muted">Waiting for link...</div>
+      <div id="share-actions" class="cluster"></div>
+    </article>
+  </main>
+  <script src="./js/scrapers/bundle.js"></script>
+  <script type="module" src="./js/share.js"></script>
+</body>
+</html>

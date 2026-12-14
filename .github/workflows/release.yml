@@ -1,0 +1,131 @@
+name: Release APK & CLI
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional SemVer tag (defaults to v<version> from package.json)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Validate SemVer tag & version parity
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, re
+          from pathlib import Path
+
+          pkg_ver = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
+          gradle_txt = Path("android/app/build.gradle").read_text(encoding="utf-8")
+          m = re.search(r'versionName\s+"([^"]+)"', gradle_txt)
+          if not m or m.group(1) != pkg_ver:
+              raise SystemExit(f"ERROR: Gradle versionName mismatch vs package.json ({pkg_ver})")
+
+          tag = (os.environ.get("INPUT_TAG", "").strip() or f"v{pkg_ver}") if os.environ["EVENT_NAME"] == "workflow_dispatch" else os.environ["REF_NAME"].strip()
+          if not re.match(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(alpha|beta|rc)\.[1-9]\d*)?$", tag):
+              raise SystemExit(f"ERROR: Invalid SemVer tag {tag}")
+          if tag != f"v{pkg_ver}":
+              raise SystemExit(f"ERROR: Tag {tag} != v{pkg_ver}")
+
+          is_pre = bool(re.search(r"-(alpha|beta|rc)\.", tag))
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as f:
+              f.write(f"tag={tag}\n")
+              f.write(f"version={tag[1:]}\n")
+              f.write(f"prerelease={'true' if is_pre else 'false'}\n")
+          EOF
+
+      - name: Install, verify scrapers & run tests
+        run: |
+          pnpm install --frozen-lockfile --allow-build=esbuild || pnpm install --allow-build=esbuild
+          npm run check:scrapers
+          npm test
+          npm run audit:size
+          npx cap sync android
+
+      - name: Build R8 Split Release APKs
+        env:
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p release-assets
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            REQUIRE_RELEASE_SIGNING="true" \
+            RELEASE_KEYSTORE_PATH="$RUNNER_TEMP/release.jks" \
+            RELEASE_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD" \
+            RELEASE_KEY_ALIAS="$KEY_ALIAS" \
+            RELEASE_KEY_PASSWORD="$KEY_PASSWORD" \
+              gradle -p android assembleRelease --stacktrace
+            rm -f "$RUNNER_TEMP/release.jks"
+          elif [ "$PRERELEASE" = "true" ]; then
+            REQUIRE_RELEASE_SIGNING="false" gradle -p android assembleRelease --stacktrace
+          else
+            echo "::error::Release keystore secrets required for stable release."
+            exit 1
+          fi
+
+          for apk in android/app/build/outputs/apk/release/*.apk; do
+            sz=$(stat -c%s "$apk")
+            if [ "$sz" -ge 5242880 ]; then
+              echo "::error::$apk exceeds 5 MB cap ($sz bytes)"
+              exit 1
+            fi
+            cp "$apk" release-assets/
+          done
+          cd release-assets
+          sha256sum *.apk > SHA256SUMS.txt
+          md5sum *.apk > MD5SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Vexzha ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.meta.outputs.prerelease == 'true' && 'false' || 'true' }}
+          files: |
+            release-assets/*.apk
+            release-assets/SHA256SUMS.txt
+            release-assets/MD5SUMS.txt
