@@ -17,7 +17,7 @@ jobs:
         with:
           node-version: '20'
           cache: 'pnpm'
-      - run: pnpm install --frozen-lockfile --allow-build=esbuild || pnpm install --allow-build=esbuild
+      - run: pnpm install --frozen-lockfile || pnpm install
       - name: Live YouTube Community Post extraction
         run: |
           node cli/index.js "https://youtube.com/post/Ugkxyb27dsQHceMnhcfUR8x9BlaibyDIPZB4" --json > yt_smoke.json

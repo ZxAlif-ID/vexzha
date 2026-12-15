@@ -75,7 +75,7 @@ jobs:
 
       - name: Install, verify scrapers & run tests
         run: |
-          pnpm install --frozen-lockfile --allow-build=esbuild || pnpm install --allow-build=esbuild
+          pnpm install --frozen-lockfile || pnpm install
           npm run check:scrapers
           npm test
           npm run audit:size
@@ -138,7 +138,7 @@ jobs:
           LC_ALL: en_US.UTF-8
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
-          pnpm install --frozen-lockfile --allow-build=esbuild || pnpm install --allow-build=esbuild
+          pnpm install --frozen-lockfile || pnpm install
           npx cap sync ios
           xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release -sdk iphoneos -archivePath build/Vexzha.xcarchive archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGNING_IDENTITY=""
           mkdir -p Payload release-assets

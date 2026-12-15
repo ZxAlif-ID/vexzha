@@ -31,7 +31,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install JS dependencies
-        run: pnpm install --frozen-lockfile --allow-build=esbuild || pnpm install --allow-build=esbuild
+        run: pnpm install --frozen-lockfile || pnpm install
 
       - name: Verify scraper bundle freshness
         run: npm run check:scrapers
@@ -81,7 +81,7 @@ jobs:
 
       - name: Install dependencies & sync Capacitor Android
         run: |
-          pnpm install --frozen-lockfile --allow-build=esbuild || pnpm install --allow-build=esbuild
+          pnpm install --frozen-lockfile || pnpm install
           npx cap sync android
 
       - name: Build R8 ABI-split Release APKs
@@ -134,7 +134,7 @@ jobs:
           LANG: en_US.UTF-8
           LC_ALL: en_US.UTF-8
         run: |
-          pnpm install --frozen-lockfile --allow-build=esbuild || pnpm install --allow-build=esbuild
+          pnpm install --frozen-lockfile || pnpm install
           npx cap sync ios
 
       - name: Build Unsigned iOS IPA
