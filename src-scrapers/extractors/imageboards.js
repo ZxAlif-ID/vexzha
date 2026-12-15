@@ -52,6 +52,96 @@ export async function extractImageboards(url, ctx, key) {
     }
   }
 
+  // Moebooru JSON API (Konachan / Yande.re)
+  if (key === 'konachan' || key === 'yandere') {
+    const idM = /post\/show\/(\d+)/.exec(url) || /[?&]id=(\d+)/.exec(url);
+    if (idM) {
+      const base = key === 'konachan' ? 'https://konachan.com' : 'https://yande.re';
+      const res = await ctx.fetchJson(`${base}/post.json?tags=id:${idM[1]}`);
+      const p = Array.isArray(res.data) ? res.data[0] : null;
+      const fileUrl = p?.file_url || p?.jpeg_url || p?.sample_url;
+      if (fileUrl) {
+        const ext = fileUrl.split('?')[0].split('.').pop().toLowerCase();
+        return buildMediaResult({
+          engine: `${key}_moebooru_json`,
+          platform: key === 'konachan' ? 'Konachan' : 'Yande.re',
+          platformKey: key,
+          contentType: 'image',
+          isAdult: p.rating === 'e',
+          title: `${key === 'konachan' ? 'Konachan' : 'Yande.re'} #${idM[1]}`,
+          caption: p.tags || '',
+          thumbnail: p.preview_url || fileUrl,
+          items: [{ index: 0, type: 'image', url: fileUrl, thumbnail: p.preview_url || fileUrl, ext }],
+          formats: [{ id: `${key}_orig`, label: `Original (${p.width || ''}x${p.height || ''})`, ext, filesize: p.file_size || 0, quality: 'Original', url: fileUrl, hasVideo: false, hasAudio: false }],
+          sourceUrl: url
+        });
+      }
+    }
+  }
+
+  // Gelbooru / Safebooru / Rule34 dapi JSON
+  if (key === 'gelbooru' || key === 'safebooru' || key === 'rule34') {
+    const idM = /[?&]id=(\d+)/.exec(url) || /\/(\d+)\/?$/.exec(url);
+    if (idM) {
+      const host = key === 'gelbooru' ? 'https://gelbooru.com' : (key === 'safebooru' ? 'https://safebooru.org' : 'https://api.rule34.xxx');
+      const res = await ctx.fetchJson(`${host}/index.php?page=dapi&s=post&q=index&json=1&id=${idM[1]}`);
+      const arr = Array.isArray(res.data) ? res.data : (Array.isArray(res.data?.post) ? res.data.post : []);
+      const p = arr[0];
+      const fileUrl = p?.file_url || (p?.directory && p?.image ? `${host}/images/${p.directory}/${p.image}` : '');
+      if (fileUrl) {
+        const ext = fileUrl.split('?')[0].split('.').pop().toLowerCase();
+        const isVid = ext === 'mp4' || ext === 'webm';
+        return buildMediaResult({
+          engine: `${key}_dapi_json`,
+          platform: key.charAt(0).toUpperCase() + key.slice(1),
+          platformKey: key,
+          contentType: isVid ? 'video' : 'image',
+          isAdult: key === 'rule34' || p.rating === 'explicit',
+          title: `${key} #${idM[1]}`,
+          caption: p.tags || '',
+          thumbnail: p.preview_url || fileUrl,
+          items: [{ index: 0, type: isVid ? 'video' : 'image', url: fileUrl, thumbnail: p.preview_url || fileUrl, ext }],
+          formats: [{ id: `${key}_orig`, label: `Original (${ext.toUpperCase()})`, ext, quality: 'Original', url: fileUrl, hasVideo: isVid, hasAudio: isVid }],
+          sourceUrl: url
+        });
+      }
+    }
+  }
+
+  // Imgur Albums / Single Media JSON
+  if (key === 'imgur') {
+    const albumM = /imgur\.com\/(?:a|gallery)\/([a-zA-Z0-9]+)/.exec(url);
+    const id = albumM ? albumM[1] : (/imgur\.com\/([a-zA-Z0-9]+)/.exec(url)?.[1] || '');
+    if (id) {
+      const endpoint = albumM
+        ? `https://api.imgur.com/post/v1/albums/${id}?client_id=546c25a59c58ad7&include=media`
+        : `https://api.imgur.com/post/v1/media/${id}?client_id=546c25a59c58ad7&include=media`;
+      const res = await ctx.fetchJson(endpoint);
+      const list = res.data?.media || (res.data?.url ? [res.data] : []);
+      if (list.length) {
+        const items = list.map((m, idx) => {
+          const ext = (m.ext || m.url?.split('.').pop() || 'jpg').replace('jpeg', 'jpg');
+          const isVid = m.type === 'video' || ext === 'mp4';
+          return { index: idx, type: isVid ? 'video' : 'image', url: m.url, thumbnail: m.url, ext, title: m.title || `Imgur ${idx + 1}` };
+        }).filter((it) => it.url);
+        if (items.length) {
+          const formats = items.map((it, idx) => ({ id: `img_${idx}`, label: `Media ${idx + 1} (${it.ext.toUpperCase()})`, ext: it.ext, quality: 'Original', url: it.url, hasVideo: it.type === 'video', hasAudio: it.type === 'video' }));
+          return buildMediaResult({
+            engine: 'imgur_api',
+            platform: 'Imgur',
+            platformKey: 'imgur',
+            contentType: items.length > 1 ? 'carousel' : items[0].type,
+            title: res.data?.title || `Imgur ${id}`,
+            thumbnail: items[0].url,
+            items,
+            formats,
+            sourceUrl: url
+          });
+        }
+      }
+    }
+  }
+
   if (key === 'mangadex') {
     const chM = /mangadex\.org\/chapter\/([a-f0-9-]+)/i.exec(url);
     if (chM) {
@@ -111,6 +201,46 @@ export async function extractImageboards(url, ctx, key) {
     }
   }
 
+  if (key === 'deviantart') {
+    const oe = await ctx.fetchJson(`https://backend.deviantart.com/oembed?url=${encodeURIComponent(url)}`);
+    if (oe.ok && oe.data?.url) {
+      const imgUrl = oe.data.url;
+      return buildMediaResult({
+        engine: 'deviantart_oembed',
+        platform: 'DeviantArt',
+        platformKey: 'deviantart',
+        contentType: 'image',
+        title: oe.data.title || 'DeviantArt Artwork',
+        author: oe.data.author_name || '',
+        thumbnail: oe.data.thumbnail_url || imgUrl,
+        items: [{ index: 0, type: 'image', url: imgUrl, thumbnail: oe.data.thumbnail_url || imgUrl, ext: imgUrl.split('?')[0].split('.').pop() || 'jpg' }],
+        formats: [{ id: 'da_orig', label: `Full View (${oe.data.width || ''}x${oe.data.height || ''})`, ext: 'jpg', quality: 'Original', url: imgUrl, hasVideo: false, hasAudio: false }],
+        sourceUrl: url
+      });
+    }
+  }
+
+  if (key === 'unsplash') {
+    const pm = /unsplash\.com\/photos\/(?:[^/]*-)?([a-zA-Z0-9_-]{8,14})/.exec(url);
+    const page = await ctx.fetchText(url);
+    const fullImg = /"(https:\/\/images\.unsplash\.com\/photo-[^"\\?]+[^"\\]*)"/.exec(page.body);
+    const ogTitle = /<meta\s+property="og:title"\s+content="([^"]+)"/i.exec(page.body);
+    const raw = fullImg ? decodeHtmlEntities(fullImg[1].replace(/\\\//g, '/')).split('?')[0] : '';
+    if (raw) {
+      return buildMediaResult({
+        engine: 'unsplash_direct',
+        platform: 'Unsplash',
+        platformKey: 'unsplash',
+        contentType: 'image',
+        title: ogTitle ? decodeHtmlEntities(ogTitle[1]) : `Unsplash ${pm?.[1] || ''}`,
+        thumbnail: `${raw}?w=800`,
+        items: [{ index: 0, type: 'image', url: raw, thumbnail: `${raw}?w=800`, ext: 'jpg' }],
+        formats: [{ id: 'un_raw', label: 'Original RAW JPEG', ext: 'jpg', quality: 'Original', url: raw, hasVideo: false, hasAudio: false }],
+        sourceUrl: url
+      });
+    }
+  }
+
   if (key === 'kemono' || key === 'coomer') {
     const km = /\/([^/]+)\/user\/([^/]+)\/post\/([^/?#]+)/.exec(url);
     if (km) {
@@ -142,25 +272,5 @@ export async function extractImageboards(url, ctx, key) {
     }
   }
 
-  // Generic imageboard / gallery fallback (Gelbooru, Konachan, Yande.re, Rule34, Imgur, DeviantArt, Unsplash)
-  const page = await ctx.fetchText(url);
-  const ogImg = /<meta\s+property="og:image"\s+content="([^"]+)"/i.exec(page.body);
-  const ogTitle = /<meta\s+property="og:title"\s+content="([^"]+)"/i.exec(page.body);
-  if (ogImg) {
-    const imgUrl = decodeHtmlEntities(ogImg[1]);
-    return buildMediaResult({
-      engine: `${key}_og`,
-      platform: key.charAt(0).toUpperCase() + key.slice(1),
-      platformKey: key,
-      contentType: 'image',
-      isAdult: key === 'rule34',
-      title: ogTitle ? decodeHtmlEntities(ogTitle[1]) : `${key} Artwork`,
-      thumbnail: imgUrl,
-      items: [{ index: 0, type: 'image', url: imgUrl, thumbnail: imgUrl, ext: 'jpg' }],
-      formats: [{ id: `${key}_og`, label: 'Image (Original)', ext: 'jpg', quality: 'Original', url: imgUrl, hasVideo: false, hasAudio: false }],
-      sourceUrl: url
-    });
-  }
-
-  return buildErrorResult(url, `No image media found for ${key}`, { platform: key, platformKey: key });
+  return buildErrorResult(url, `No imageboard asset parsed for ${key}; try Live Sniffer if JS-rendered.`, { platform: key, platformKey: key });
 }

@@ -1,6 +1,6 @@
 {
-  "version": "0.1.0-alpha.1",
-  "bytes": 66605,
-  "sha256": "9e4f470cfa9798062081a133284ed82f67eeaec073c5e1466e5a48c0989ebabf",
+  "version": "0.2.0-alpha.1",
+  "bytes": 108775,
+  "sha256": "e27d0ab9088883d708b11f78b114e34cfe1776e335d281e61c158f218429b6ae",
   "bundlePath": "public/js/scrapers/bundle.js"
 }

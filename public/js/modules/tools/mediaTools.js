@@ -1,5 +1,6 @@
 import { formatBytes } from '../../utils/filename.js';
-import { saveBlobToBrowser } from '../../bridge/nativeBridge.js';
+import { getVexzhaMedia, saveBytesToDevice } from '../../bridge/nativeBridge.js';
+import { patchMediaDuration } from '../../utils/mp4Patcher.js';
 
 export function encodeWavPcm16(audioBuffer) {
   const numChannels = Math.min(2, audioBuffer.numberOfChannels || 1);
@@ -72,31 +73,27 @@ export function renderMediaTool(toolId, container, toast) {
     const isScrubber = toolId === 'exif-scrubber';
     container.innerHTML = `
       <div class="stack-md">
-        <div class="field">
-          <label class="field-label" for="t-img-file">Select image (JPG, PNG, WebP)</label>
-          <input class="input" id="t-img-file" type="file" accept="image/*">
+        <div>
+          <label class="field-label" for="t-img-file">Select photo (JPG, PNG, WebP)</label>
+          <input class="field-input" id="t-img-file" type="file" accept="image/*">
         </div>
-        ${isScrubber ? '<div id="t-exif-report" class="cut cut--subtle cut-pad muted">Upload an image to inspect EXIF/GPS markers and export a clean copy.</div>' : `
-          <div class="cluster">
-            <label class="field" style="flex:1">
-              <span class="field-label">Format</span>
-              <select class="select" id="t-img-fmt">
-                <option value="image/webp">WebP</option>
-                <option value="image/jpeg">JPEG</option>
-                <option value="image/png">PNG</option>
+        ${isScrubber ? '<div id="t-exif-report" class="hairline-list"><div class="hairline-row tiny">Upload an image to inspect EXIF/GPS/C2PA and export a clean copy.</div></div>' : `
+          <div class="stack-sm">
+            <div>
+              <label class="field-label" for="t-img-fmt">Target format</label>
+              <select class="field-select" id="t-img-fmt">
+                <option value="image/webp">WebP (Compact)</option>
+                <option value="image/jpeg">JPEG (Universal)</option>
+                <option value="image/png">PNG (Lossless)</option>
               </select>
-            </label>
-            <label class="field" style="flex:1">
-              <span class="field-label">Quality (%)</span>
-              <input class="input num" id="t-img-qual" type="number" min="10" max="100" value="85">
-            </label>
-            <label class="field" style="flex:1">
-              <span class="field-label">Max width (px)</span>
-              <input class="input num" id="t-img-w" type="number" min="0" placeholder="Original">
-            </label>
+            </div>
+            <div>
+              <label class="field-label" for="t-img-q">Quality (0.1 - 1.0)</label>
+              <input class="field-input mono" id="t-img-q" type="number" min="0.1" max="1" step="0.05" value="0.90">
+            </div>
           </div>
         `}
-        <button type="button" class="key key--primary" id="t-img-run">${isScrubber ? 'Scrub EXIF & save clean copy' : 'Convert & download'}</button>
+        <button type="button" class="btn btn--primary" id="t-img-run">${isScrubber ? 'Strip Metadata & Save' : 'Convert & Save'}</button>
       </div>
     `;
 
@@ -105,31 +102,34 @@ export function renderMediaTool(toolId, container, toast) {
       fileInput.addEventListener('change', async () => {
         const f = fileInput.files?.[0];
         if (!f) return;
-        const buf = new Uint8Array(await f.arrayBuffer());
-        const info = inspectJpegMetadataMarkers(buf);
-        container.querySelector('#t-exif-report').textContent =
-          `File: ${f.name} (${formatBytes(f.size)}) | EXIF present: ${info.hasExif ? 'YES' : 'No'} | Markers: ${info.markers.join(', ') || 'None'}`;
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        const meta = inspectJpegMetadataMarkers(bytes);
+        const c2pa = globalThis.VexzhaScrapers?.inspectExifC2pa?.(bytes, f.name);
+        container.querySelector('#t-exif-report').innerHTML = `
+          <div class="hairline-row"><span>Format / Size</span><span class="mono tiny">${meta.format.toUpperCase()} · ${formatBytes(bytes.length)}</span></div>
+          <div class="hairline-row"><span>EXIF / XMP</span><span class="pill ${meta.hasExif ? 'pill--err' : 'pill--ok'}">${meta.hasExif ? 'EXIF Found' : 'EXIF Clean'}</span></div>
+          <div class="hairline-row"><span>GPS / C2PA</span><span class="tiny">${c2pa?.hasGps ? 'GPS Present' : 'No GPS'} · ${c2pa?.hasC2pa ? 'C2PA Signed' : 'No C2PA'}</span></div>
+        `;
       });
     }
 
     container.querySelector('#t-img-run').addEventListener('click', async () => {
-      const f = fileInput.files?.[0];
-      if (!f) return toast('Select an image file first.', 'error');
-      const bmp = await createImageBitmap(f);
-      const maxW = Number(container.querySelector('#t-img-w')?.value) || 0;
-      const w = maxW > 0 && maxW < bmp.width ? maxW : bmp.width;
-      const h = Math.round(bmp.height * (w / bmp.width));
+      const file = fileInput.files?.[0];
+      if (!file) return toast('Choose an image first.', 'error');
+      const mime = isScrubber ? (file.type === 'image/png' ? 'image/png' : 'image/jpeg') : container.querySelector('#t-img-fmt').value;
+      const q = isScrubber ? 0.94 : Math.max(0.1, Math.min(1, Number(container.querySelector('#t-img-q').value) || 0.9));
+      const bmp = await createImageBitmap(file);
       const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      canvas.getContext('2d').drawImage(bmp, 0, 0, w, h);
-      const mime = isScrubber ? 'image/jpeg' : container.querySelector('#t-img-fmt').value;
-      const q = isScrubber ? 0.94 : Math.max(0.1, Math.min(1, (Number(container.querySelector('#t-img-qual').value) || 85) / 100));
-      const outBlob = await new Promise((r) => canvas.toBlob(r, mime, q));
+      canvas.width = bmp.width;
+      canvas.height = bmp.height;
+      canvas.getContext('2d').drawImage(bmp, 0, 0);
+      bmp.close();
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, mime, q));
+      const outBytes = new Uint8Array(await blob.arrayBuffer());
       const ext = mime.split('/')[1].replace('jpeg', 'jpg');
-      const outName = `${f.name.replace(/\.[^.]+$/, '')}_${isScrubber ? 'clean' : 'vexzha'}.${ext}`;
-      saveBlobToBrowser(outBlob, outName);
-      toast(`Saved ${outName} (${formatBytes(outBlob.size)})`, 'success');
+      const stem = file.name.replace(/\.[^.]+$/, '');
+      await saveBytesToDevice(outBytes, `${stem}_${isScrubber ? 'clean' : 'vexzha'}.${ext}`, mime);
+      toast(`Saved ${stem}.${ext} (${formatBytes(outBytes.length)})`);
     });
     return;
   }
@@ -137,30 +137,39 @@ export function renderMediaTool(toolId, container, toast) {
   if (toolId === 'audio-extractor') {
     container.innerHTML = `
       <div class="stack-md">
-        <div class="field">
-          <label class="field-label" for="t-aud-file">Select local video (MP4, WebM, MOV)</label>
-          <input class="input" id="t-aud-file" type="file" accept="video/*,audio/*">
+        <div>
+          <label class="field-label" for="t-aud-file">Select video file (MP4, MOV, MKV, WebM)</label>
+          <input class="field-input" id="t-aud-file" type="file" accept="video/*">
         </div>
-        <button type="button" class="key key--primary" id="t-aud-run">Extract PCM WAV audio</button>
-        <p class="muted" id="t-aud-status">Runs 100% offline via Web Audio API (or Android MediaExtractor).</p>
+        <button type="button" class="btn btn--primary" id="t-aud-run">Extract Audio Track</button>
+        <div class="hairline-list"><div class="hairline-row tiny" id="t-aud-status">Ready (Native M4A on Android/iOS, WAV fallback in browser)</div></div>
       </div>
     `;
     container.querySelector('#t-aud-run').addEventListener('click', async () => {
-      const f = container.querySelector('#t-aud-file').files?.[0];
-      if (!f) return toast('Select a video file first.', 'error');
+      const file = container.querySelector('#t-aud-file').files?.[0];
+      if (!file) return toast('Select a video file first.', 'error');
       const status = container.querySelector('#t-aud-status');
-      status.textContent = 'Decoding audio stream...';
+      status.textContent = 'Decoding audio track...';
       try {
-        const ctx = new (window.AudioContext || window.webkitAudioContext)();
-        const decoded = await ctx.decodeAudioData(await f.arrayBuffer());
+        const nativeMedia = getVexzhaMedia();
+        if (nativeMedia?.extractAudio && file.path) {
+          const out = await nativeMedia.extractAudio({ path: file.path });
+          if (out?.ok) {
+            status.textContent = `Saved ${out.filename}`;
+            return toast('Native M4A extracted.');
+          }
+        }
+        const ctx = new AudioContext();
+        const decoded = await ctx.decodeAudioData(await file.arrayBuffer());
         const wavBytes = encodeWavPcm16(decoded);
-        const outName = `${f.name.replace(/\.[^.]+$/, '')}.wav`;
-        saveBlobToBrowser(new Blob([wavBytes], { type: 'audio/wav' }), outName);
-        status.textContent = `Extracted ${outName} (${formatBytes(wavBytes.length)})`;
-        toast('Audio extracted cleanly.', 'success');
+        await ctx.close();
+        const outName = `${file.name.replace(/\.[^.]+$/, '')}.wav`;
+        await saveBytesToDevice(wavBytes, outName, 'audio/wav');
+        status.textContent = `Saved ${outName} (${formatBytes(wavBytes.length)})`;
+        toast('Audio extracted cleanly.');
       } catch (err) {
-        status.textContent = `Error: ${err.message}`;
-        toast('Could not decode audio track in this browser.', 'error');
+        status.textContent = err.message || 'Audio decode failed';
+        toast(status.textContent, 'error');
       }
     });
     return;
@@ -170,85 +179,92 @@ export function renderMediaTool(toolId, container, toast) {
     const isFps = toolId === 'fps-converter';
     container.innerHTML = `
       <div class="stack-md">
-        <div class="field">
-          <label class="field-label" for="t-vid-file">Select local video file</label>
-          <input class="input" id="t-vid-file" type="file" accept="video/*">
+        <div>
+          <label class="field-label" for="t-vid-file">Select video</label>
+          <input class="field-input" id="t-vid-file" type="file" accept="video/*">
         </div>
-        <div class="cluster">
-          <label class="field" style="flex:1">
-            <span class="field-label">${isFps ? 'Target FPS' : 'Video bitrate (Mbps)'}</span>
-            <select class="select" id="t-vid-opt">
-              ${isFps
-                ? '<option value="15">15 FPS</option><option value="24">24 FPS</option><option value="30" selected>30 FPS</option><option value="60">60 FPS</option>'
-                : '<option value="1">1 Mbps (Small)</option><option value="2.5" selected>2.5 Mbps (Balanced)</option><option value="5">5 Mbps (High)</option>'}
+        ${isFps ? `
+          <div>
+            <label class="field-label" for="t-vid-fps">Target frame rate</label>
+            <select class="field-select" id="t-vid-fps">
+              <option value="24">24 FPS (Cinema)</option>
+              <option value="30" selected>30 FPS (Standard)</option>
+              <option value="60">60 FPS (Smooth)</option>
             </select>
-          </label>
-          ${isFps ? '' : `
-          <label class="field" style="flex:1">
-            <span class="field-label">Max height</span>
-            <select class="select" id="t-vid-res">
-              <option value="480">480p</option>
-              <option value="720" selected>720p</option>
-              <option value="1080">1080p</option>
-            </select>
-          </label>`}
-        </div>
-        <button type="button" class="key key--primary" id="t-vid-run">${isFps ? 'Resample video FPS' : 'Compress video locally'}</button>
-        <p class="muted" id="t-vid-status">Uses MediaRecorder canvas pipeline (or native Android MediaCodec on APK).</p>
+          </div>
+        ` : `
+          <div>
+            <label class="field-label" for="t-vid-mbps">Target bitrate (Mbps)</label>
+            <input class="field-input mono" id="t-vid-mbps" type="number" min="0.4" max="20" step="0.2" value="2.5">
+          </div>
+        `}
+        <button type="button" class="btn btn--primary" id="t-vid-run">Process Video (Keep Audio)</button>
+        <div class="hairline-list"><div class="hairline-row tiny" id="t-vid-status">Uses native MediaCodec/AVFoundation on mobile or Web Audio + MP4/WebM duration patcher.</div></div>
       </div>
     `;
-
     container.querySelector('#t-vid-run').addEventListener('click', async () => {
-      const f = container.querySelector('#t-vid-file').files?.[0];
-      if (!f) return toast('Select a video file first.', 'error');
+      const file = container.querySelector('#t-vid-file').files?.[0];
+      if (!file) return toast('Pick a video file first.', 'error');
       const status = container.querySelector('#t-vid-status');
-      const opt = Number(container.querySelector('#t-vid-opt').value) || (isFps ? 30 : 2.5);
-      const maxH = Number(container.querySelector('#t-vid-res')?.value) || 720;
+      const fps = isFps ? Number(container.querySelector('#t-vid-fps').value) : 30;
+      const mbps = isFps ? 4.0 : Number(container.querySelector('#t-vid-mbps').value || 2.5);
 
-      if (globalThis.VexzhaNative?.transcodeVideo) {
-        status.textContent = 'Running Android hardware MediaCodec...';
-        const res = await globalThis.VexzhaNative.transcodeVideo({ name: f.name, fps: isFps ? opt : 30, bitrateMbps: isFps ? 3 : opt, maxHeight: maxH });
-        status.textContent = res.ok ? `Saved: ${res.path}` : (res.error || 'Failed');
-        return;
+      const nativeMedia = getVexzhaMedia();
+      if (nativeMedia?.transcodeVideo && file.path) {
+        status.textContent = 'Running native hardware encoder...';
+        const res = await nativeMedia.transcodeVideo({ path: file.path, fps, bitrateBps: Math.round(mbps * 1_000_000) });
+        if (res?.ok) {
+          status.textContent = `Saved ${res.filename}`;
+          return toast('Hardware transcode complete.');
+        }
       }
 
-      status.textContent = 'Preparing local MediaRecorder encode...';
+      status.textContent = 'Capturing frames with audio & duration header patch...';
+      const url = URL.createObjectURL(file);
       const video = document.createElement('video');
-      video.src = URL.createObjectURL(f);
-      video.muted = true;
+      video.src = url;
+      video.playsInline = true;
       await new Promise((r) => { video.onloadedmetadata = r; });
 
-      const scale = video.videoHeight > maxH ? maxH / video.videoHeight : 1;
       const canvas = document.createElement('canvas');
-      canvas.width = Math.max(2, Math.round(video.videoWidth * scale));
-      canvas.height = Math.max(2, Math.round(video.videoHeight * scale));
+      canvas.width = Math.min(1280, video.videoWidth || 1280);
+      canvas.height = Math.round(canvas.width * ((video.videoHeight || 720) / (video.videoWidth || 1280)));
       const ctx = canvas.getContext('2d');
-      const stream = canvas.captureStream(isFps ? opt : 30);
-      const rec = new MediaRecorder(stream, {
-        mimeType: MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm',
-        videoBitsPerSecond: (isFps ? 3 : opt) * 1000000
-      });
-      const chunks = [];
-      rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-      rec.onstop = () => {
-        const blob = new Blob(chunks, { type: 'video/webm' });
-        const outName = `${f.name.replace(/\.[^.]+$/, '')}_${isFps ? `${opt}fps` : 'compressed'}.webm`;
-        saveBlobToBrowser(blob, outName);
-        status.textContent = `Finished ${outName} (${formatBytes(blob.size)})`;
-        URL.revokeObjectURL(video.src);
-      };
 
-      rec.start();
-      await video.play();
-      const draw = () => {
-        if (video.paused || video.ended) {
-          rec.stop();
-          return;
-        }
+      const stream = canvas.captureStream(fps);
+      try {
+        const ac = new AudioContext();
+        const src = ac.createMediaElementSource(video);
+        const dest = ac.createMediaStreamDestination();
+        src.connect(dest);
+        dest.stream.getAudioTracks().forEach((tr) => stream.addTrack(tr));
+      } catch { /* fallback if muted stream */ }
+
+      const chunks = [];
+      const rec = new MediaRecorder(stream, { videoBitsPerSecond: Math.round(mbps * 1_000_000) });
+      rec.ondataavailable = (ev) => { if (ev.data.size) chunks.push(ev.data); };
+
+      const done = new Promise((resolve) => { rec.onstop = resolve; });
+      rec.start(250);
+      video.play();
+
+      const pump = () => {
+        if (video.paused || video.ended) return;
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        requestAnimationFrame(draw);
+        requestAnimationFrame(pump);
       };
-      draw();
+      requestAnimationFrame(pump);
+      video.onended = () => rec.stop();
+      await done;
+
+      const rawBytes = new Uint8Array(await new Blob(chunks, { type: rec.mimeType }).arrayBuffer());
+      const patched = patchMediaDuration(rawBytes, video.duration || 1, rec.mimeType || 'video/webm');
+      const ext = (rec.mimeType || '').includes('mp4') ? 'mp4' : 'webm';
+      const outName = `${file.name.replace(/\.[^.]+$/, '')}_${isFps ? `${fps}fps` : 'compressed'}.${ext}`;
+      await saveBytesToDevice(patched, outName, rec.mimeType || 'video/webm');
+      URL.revokeObjectURL(url);
+      status.textContent = `Saved ${outName} (${formatBytes(patched.length)})`;
+      toast('Video processed with audio & valid duration.');
     });
   }
 }

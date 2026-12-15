@@ -1,135 +1,58 @@
-/* Vexzha Base Rules — Neo-Swiss Spine & Accessibility Floor */
 *, *::before, *::after {
   box-sizing: border-box;
 }
 
-html, body {
-  overflow-x: clip;
-  margin: 0;
-  padding: 0;
-}
-
 html {
-  scrollbar-color: var(--color-muted) var(--color-paper);
-  scroll-padding-top: var(--space-2xl);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.45;
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+  overflow-x: clip;
+  -webkit-tap-highlight-color: transparent;
+  container-type: scroll-state;
 }
 
 body {
-  background: var(--color-paper);
-  color: var(--color-ink);
-  font-family: var(--font-body);
-  font-size: var(--text-md);
-  line-height: 1.55;
+  margin: 0;
+  padding: 0;
+  min-block-size: 100dvh;
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+  overflow-x: clip;
+  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  caret-color: var(--color-accent);
 }
 
-::selection {
-  background: color-mix(in oklab, var(--color-accent) 22%, transparent);
-  color: var(--color-ink);
-}
-
-:focus-visible {
-  outline: 2px solid var(--color-focus);
-  outline-offset: 2px;
-}
-
-a {
-  color: inherit;
-  text-decoration-color: var(--color-rule-2);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 0.18em;
-}
-
-a:hover {
-  text-decoration-color: var(--color-accent);
-}
-
-h1, h2, h3, h4 {
+h1, h2, h3, h4, p {
   margin: 0;
-  font-family: var(--font-display);
-  font-weight: var(--display-weight, 600);
-  font-synthesis: none;
-  letter-spacing: var(--tracking-display);
-  line-height: 1.08;
-  overflow-wrap: break-word;
-  text-wrap: balance;
-  min-width: 0;
-  color: var(--color-ink);
-}
-
-h1 {
-  font-size: var(--text-display-s);
-}
-
-h2 {
-  font-size: var(--text-section);
-}
-
-h3 {
-  font-size: var(--text-title);
-  font-weight: 500;
-  line-height: 1.2;
-}
-
-p {
-  margin: 0;
-  text-wrap: pretty;
-}
-
-.lead {
-  font-size: var(--text-lead);
-  line-height: 1.45;
-  max-inline-size: 56ch;
-  color: var(--color-ink-2);
-}
-
-.prose {
-  max-inline-size: 70ch;
-}
-
-img, video {
-  max-inline-size: 100%;
-  block-size: auto;
-  display: block;
-}
-
-svg {
-  display: block;
-  flex-shrink: 0;
-}
-
-[hidden] {
-  display: none !important;
 }
 
 button, input, select, textarea {
   font: inherit;
   color: inherit;
-  min-inline-size: 0;
+}
+
+img, video {
+  display: block;
   max-inline-size: 100%;
 }
 
 .mono {
-  font-family: var(--font-outlier);
-}
-
-.num, .figure, td.num {
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
 .muted {
-  color: var(--color-muted);
+  color: var(--ink-secondary);
 }
 
-.container {
-  inline-size: 100%;
-  max-inline-size: var(--container);
-  margin-inline: auto;
-  padding-inline: var(--gutter);
+.tiny {
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
 }
 
-.visually-hidden {
+.sr-only {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -138,18 +61,26 @@ button, input, select, textarea {
   white-space: nowrap;
 }
 
-@media (max-width: 60rem) {
-  :root {
-    --gutter: 20px;
-    --gap-columns: 16px;
-  }
+/* Interactive 8-State & Focus Discipline */
+:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
 }
 
-@media (max-width: 40rem) {
-  :root {
-    --gutter: 16px;
-    --gap-columns: 12px;
-  }
+button:active,
+[role="button"]:active {
+  transform: scale(0.97);
+}
+
+button:disabled,
+input:disabled,
+select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+input[aria-invalid="true"] {
+  border-color: var(--err-ink);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -157,6 +88,10 @@ button, input, select, textarea {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
 }

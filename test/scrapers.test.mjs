@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extract, detectPlatform, cleanUrl, PLATFORM_CATALOG } from '../src-scrapers/index.js';
+import {
+  extract,
+  detectPlatform,
+  cleanUrl,
+  sniffMediaType,
+  resolveLink,
+  checkUsernameAcrossPlatforms,
+  computeMd5Hex,
+  inspectMediaOrigin,
+  PLATFORM_CATALOG
+} from '../src-scrapers/index.js';
 
 function mockTransport(routes) {
   return async (url, req = {}) => {
@@ -20,20 +30,33 @@ function mockTransport(routes) {
   };
 }
 
-test('PLATFORM_CATALOG covers >= 50 named platforms and detects URLs cleanly', () => {
-  assert.ok(PLATFORM_CATALOG.length >= 50, `Expected >=50 platforms, got ${PLATFORM_CATALOG.length}`);
+test('PLATFORM_CATALOG covers >= 62 real platforms and detects URLs cleanly', () => {
+  assert.ok(PLATFORM_CATALOG.length >= 62, `Expected >=62 platforms, got ${PLATFORM_CATALOG.length}`);
   assert.equal(detectPlatform('https://youtube.com/post/Ugkxyb27dsQHceMnhcfUR8x9BlaibyDIPZB4').key, 'youtube');
   assert.equal(detectPlatform('https://www.tiktok.com/@u/photo/123').key, 'tiktok');
   assert.equal(detectPlatform('https://pin.it/abc123').key, 'pinterest');
   assert.equal(detectPlatform('https://t.me/s/durov/10').key, 'telegram');
   assert.equal(detectPlatform('https://bsky.app/profile/a.bsky.social/post/xyz').key, 'bluesky');
+  assert.equal(detectPlatform('https://kick.com/user/clips/clip_abc').key, 'kick');
+  assert.equal(detectPlatform('https://pixeldrain.com/u/AbCd1234').key, 'pixeldrain');
+  assert.equal(detectPlatform('https://pan.quark.cn/s/abc123').key, 'quark');
   assert.equal(detectPlatform('https://www.pornhub.com/view_video.php?viewkey=123').adult, true);
   assert.equal(detectPlatform('https://random-cdn.example.org/clip.mp4').key, 'generic');
 });
 
-test('cleanUrl strips tracking parameters safely', () => {
+test('cleanUrl strips tracking parameters while preserving xsec_token and Bilibili ?p=', () => {
   const cleaned = cleanUrl('https://youtube.com/post/Ugkxyb27dsQHceMnhcfUR8x9BlaibyDIPZB4?si=track123&utm_source=share');
   assert.equal(cleaned, 'https://youtube.com/post/Ugkxyb27dsQHceMnhcfUR8x9BlaibyDIPZB4');
+
+  const rednote = cleanUrl('https://www.xiaohongshu.com/explore/123?xsec_token=SECRET123&utm_source=copy');
+  assert.ok(rednote.includes('xsec_token=SECRET123'));
+  assert.ok(!rednote.includes('utm_source'));
+});
+
+test('sniffMediaType detects PNG, JPEG, WebP, MP4, and PDF accurately', () => {
+  assert.equal(sniffMediaType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])).ext, 'png');
+  assert.equal(sniffMediaType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])).ext, 'jpg');
+  assert.equal(sniffMediaType(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0, 0, 0, 0])).ext, 'pdf');
 });
 
 test('YouTube Community Post extracts caption, multi-image carousel, poll, and attached video', async () => {
@@ -189,6 +212,26 @@ test('Telegram web stream and Bluesky ATProto extract carousels cleanly', async 
   assert.equal(bsky.formats[0].isHls, true);
 });
 
+test('Gelbooru DAPI JSON, Cloud Share Decoder, and Fediverse extract accurately', async () => {
+  const gel = await extract('https://gelbooru.com/index.php?page=post&s=view&id=9988', {
+    transport: mockTransport([['gelbooru.com/index.php?page=dapi', { body: [{ file_url: 'https://img.gelbooru.com/art.png', preview_url: 'https://img.gelbooru.com/p.jpg', rating: 'general', tags: 'landscape' }] }]])
+  });
+  assert.equal(gel.ok, true);
+  assert.equal(gel.engine, 'gelbooru_dapi_json');
+  assert.equal(gel.items[0].ext, 'png');
+
+  const cloud = await extract('https://pan.quark.cn/s/qk9911?pwd=ab12');
+  assert.equal(cloud.ok, true);
+  assert.equal(cloud.engine, 'cloud_share_decoder');
+  assert.ok(cloud.caption.includes('ab12'));
+
+  const masto = await extract('https://mastodon.social/@user/112233', {
+    transport: mockTransport([['/api/v1/statuses/112233', { body: { content: '<p>Hello Fediverse</p>', account: { display_name: 'Fedi', acct: 'user' }, media_attachments: [{ type: 'image', url: 'https://files.mastodon.social/1.png', preview_url: 'https://files.mastodon.social/p.png' }] } }]])
+  });
+  assert.equal(masto.ok, true);
+  assert.equal(masto.engine, 'mastodon_api');
+});
+
 test('Adult domain gate enforces allowAdult=false block and extracts when allowAdult=true', async () => {
   const blocked = await extract('https://www.xvideos.com/video123/test', { allowAdult: false });
   assert.equal(blocked.ok, false);
@@ -232,4 +275,36 @@ test('Generic universal extractor escalates 403 Cloudflare challenge to Cloak-Wa
   assert.equal(res.ok, true);
   assert.equal(res.engine, 'waguri+generic_universal');
   assert.equal(res.formats[0].url, 'https://cdn.protected.example/stream.m3u8');
+});
+
+test('Shared tools: Origin Lens MD5/Booru lookup, Link Resolver, and Username+DoH work cleanly', async () => {
+  // RFC 1321 test vector: md5("abc") === "900150983cd24fb0d6963f7d28e17f72"
+  assert.equal(computeMd5Hex(new TextEncoder().encode('abc')), '900150983cd24fb0d6963f7d28e17f72');
+
+  const lens = await inspectMediaOrigin({
+    bytes: new TextEncoder().encode('abc'),
+    filename: '12345678_p0.png',
+    transport: mockTransport([
+      ['danbooru.donmai.us/posts.json?tags=md5:900150983cd24fb0d6963f7d28e17f72', { body: [{ id: 849201, image_width: 3840, image_height: 5400, source: 'https://www.pixiv.net/artworks/12345678' }] }]
+    ])
+  });
+  assert.equal(lens.ok, true);
+  assert.equal(lens.matches[0].confidence, 100);
+  assert.equal(lens.forensics.hints[0].url, 'https://www.pixiv.net/artworks/12345678');
+
+  const resolved = await resolveLink('https://go.example.com/out?url=' + Buffer.from('https://target.example/clip?utm_source=x').toString('base64'), {
+    transport: mockTransport([['target.example/clip', { status: 200, body: 'ok' }]])
+  });
+  assert.equal(resolved.ok, true);
+  assert.equal(resolved.finalUrl, 'https://target.example/clip');
+
+  const uname = await checkUsernameAcrossPlatforms('vexzhatest', {
+    transport: mockTransport([
+      ['api.github.com', { status: 200, body: '{}' }],
+      ['cloudflare-dns.com/dns-query', { status: 200, body: { Status: 3 } }]
+    ])
+  });
+  assert.equal(uname.platforms.find((p) => p.id === 'github').status, 'taken');
+  assert.equal(uname.domains.length, 9);
+  assert.equal(uname.domains[0].status, 'available');
 });

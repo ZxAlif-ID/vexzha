@@ -27,7 +27,6 @@ android/app/src/main/assets/
 android/capacitor.settings.gradle
 android/app/capacitor.build.gradle
 android/capacitor-cordova-android-plugins/
-ios/
 
 # Python Companion
 __pycache__/

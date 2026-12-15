@@ -1,6 +1,11 @@
 const TRACKING_PARAMS = new Set([
   'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
-  'fbclid', 'gclid', 'igshid', 'igsh', 'si', 'feature', 'pp', 'ref_src', 'ref_url'
+  'fbclid', 'gclid', 'igshid', 'igsh', 'si', 'feature', 'pp', 'ref_src', 'ref_url',
+  'spm', 'spm_id_from', 'from_spmid', 'vd_source', 'share_source', 'is_copy_url'
+]);
+
+const PRESERVED_PARAMS = new Set([
+  'xsec_token', 'xsec_source', 'p', 'surl', 'pwd', 'v', 'list', 'viewkey', 't'
 ]);
 
 export function cleanUrl(rawUrl) {
@@ -14,7 +19,9 @@ export function cleanUrl(rawUrl) {
     const u = new URL(normalized);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
     for (const key of [...u.searchParams.keys()]) {
-      if (TRACKING_PARAMS.has(key.toLowerCase()) || key.toLowerCase().startsWith('utm_')) {
+      const lower = key.toLowerCase();
+      if (PRESERVED_PARAMS.has(lower)) continue;
+      if (TRACKING_PARAMS.has(lower) || lower.startsWith('utm_')) {
         u.searchParams.delete(key);
       }
     }
@@ -96,6 +103,7 @@ export function buildMediaResult(fields = {}) {
   return {
     ok: fields.ok !== false,
     engine: fields.engine || 'vexzha-direct',
+    tier: fields.tier || 'direct',
     platform: fields.platform || 'Web',
     platformKey: fields.platformKey || 'generic',
     contentType: fields.contentType || (items.length > 1 ? 'carousel' : 'video'),
@@ -109,6 +117,7 @@ export function buildMediaResult(fields = {}) {
     duration: Number(fields.duration) || 0,
     stats: fields.stats || {},
     poll: fields.poll || null,
+    headers: fields.headers || {},
     items,
     formats,
     sourceUrl: String(fields.sourceUrl || '').trim(),
@@ -120,6 +129,7 @@ export function buildErrorResult(sourceUrl, error, extra = {}) {
   return {
     ok: false,
     engine: extra.engine || 'vexzha-direct',
+    tier: extra.tier || 'direct',
     platform: extra.platform || 'Unknown',
     platformKey: extra.platformKey || 'generic',
     contentType: 'error',

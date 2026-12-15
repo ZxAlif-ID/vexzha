@@ -42,10 +42,10 @@ jobs:
       - name: Run Sub-5MB size budget audit
         run: npm run audit:size
 
-      - name: Run Python companion unit tests
+      - name: Run Python companion & hub unit tests
         run: |
-          python -m py_compile companion/engine.py companion/server.py
-          python -m unittest discover -s test -p "test_companion*.py" -v
+          python -m py_compile companion/engine.py companion/server.py companion/vexzha_hub.py
+          python -m unittest discover -s test -p "test_*.py" -v
 
       - name: Zero-leak hygiene check
         run: node scripts/check-hygiene.mjs
@@ -79,7 +79,7 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Install dependencies & sync Capacitor
+      - name: Install dependencies & sync Capacitor Android
         run: |
           pnpm install --frozen-lockfile --allow-build=esbuild || pnpm install --allow-build=esbuild
           npx cap sync android
@@ -104,9 +104,51 @@ jobs:
                   raise SystemExit(f"FAIL: {apk.name} exceeds 5.00 MB hard ceiling ({sz} >= {limit})")
           EOF
 
-      - name: Upload Release Split APKs
+      - name: Upload Android Release Split APKs
         uses: actions/upload-artifact@v4
         with:
-          name: vexzha-release-apks
+          name: vexzha-android-apks
           path: android/app/build/outputs/apk/release/*.apk
+          retention-days: 14
+
+  build-ios-ipa:
+    needs: test-and-lint
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+
+      - name: Install dependencies & sync Capacitor iOS
+        env:
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
+        run: |
+          pnpm install --frozen-lockfile --allow-build=esbuild || pnpm install --allow-build=esbuild
+          npx cap sync ios
+
+      - name: Build Unsigned iOS IPA
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release -sdk iphoneos -archivePath build/Vexzha.xcarchive archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGNING_IDENTITY=""
+          mkdir -p Payload dist-assets
+          cp -r build/Vexzha.xcarchive/Products/Applications/App.app Payload/
+          zip -r "dist-assets/vexzha-v${VERSION}-ios-unsigned.ipa" Payload
+          ls -lh dist-assets/*.ipa
+
+      - name: Upload iOS Unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: vexzha-ios-ipa
+          path: dist-assets/*.ipa
           retention-days: 14

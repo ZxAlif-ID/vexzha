@@ -1,0 +1,24 @@
+name: Live Extractor Smoke
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1'
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile --allow-build=esbuild || pnpm install --allow-build=esbuild
+      - name: Live YouTube Community Post extraction
+        run: |
+          node cli/index.js "https://youtube.com/post/Ugkxyb27dsQHceMnhcfUR8x9BlaibyDIPZB4" --json > yt_smoke.json
+          node -e "const d=JSON.parse(require('fs').readFileSync('yt_smoke.json','utf8')); if(!d.ok || !d.items?.length) process.exit(1); console.log('OK:', d.engine, d.items.length, 'items');"

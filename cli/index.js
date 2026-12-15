@@ -3,14 +3,17 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   PLATFORM_CATALOG,
   CloakWaguriClient,
   CompanionClient,
-  extract
+  extract,
+  inspectMediaOrigin,
+  resolveLink,
+  sniffMediaType
 } from '../src-scrapers/index.js';
 import { formatBytes, formatFilename } from '../public/js/utils/filename.js';
 import { buildPdfFromJpegs } from '../public/js/utils/pdfWriter.js';
@@ -58,6 +61,10 @@ export function parseCliArgs(argv) {
       opts.outDir = resolve(process.cwd(), argv[++i]);
     } else if (a === 'doctor' && !opts.url) {
       opts.command = 'doctor';
+    } else if (a === 'lens' && !opts.url) {
+      opts.command = 'lens';
+    } else if (a === 'resolve' && !opts.url) {
+      opts.command = 'resolve';
     } else if (!a.startsWith('-') && !opts.url) {
       opts.url = a;
     }
@@ -76,6 +83,17 @@ function whichTool(bin) {
   } catch {
     return '';
   }
+}
+
+function transcodeImageToJpegViaPython(bytes) {
+  try {
+    const py = spawnSync('python', [
+      '-c',
+      'import sys,io;from PIL import Image;im=Image.open(io.BytesIO(sys.stdin.buffer.read())).convert("RGB");o=io.BytesIO();im.save(o,"JPEG",quality=90);sys.stdout.buffer.write(o.getvalue())'
+    ], { input: Buffer.from(bytes), maxBuffer: 32 * 1024 * 1024 });
+    if (py.status === 0 && py.stdout?.length > 4) return new Uint8Array(py.stdout);
+  } catch { /* ignore */ }
+  return null;
 }
 
 export async function runDoctor(opts) {
@@ -111,21 +129,26 @@ export async function runDoctor(opts) {
   };
 }
 
-async function downloadFileStream(url, destPath, headers = {}) {
+async function downloadFileBuffer(url, headers = {}) {
   const resp = await fetch(url, { headers });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-  const buf = new Uint8Array(await resp.arrayBuffer());
-  mkdirSync(dirname(destPath), { recursive: true });
-  writeFileSync(destPath, buf);
-  return buf.length;
+  const bytes = new Uint8Array(await resp.arrayBuffer());
+  const sniff = sniffMediaType(bytes, resp.headers.get('content-type') || '');
+  return { bytes, sniff };
 }
 
 export async function processUrl(url, opts) {
+  let companionUrl = opts.companionUrl;
+  if (!companionUrl) {
+    const probe = await new CompanionClient({ baseUrl: 'http://127.0.0.1:9090' }).health();
+    if (probe.ok) companionUrl = 'http://127.0.0.1:9090';
+  }
+
   const res = await extract(url, {
     allowAdult: opts.adult,
     waguriEnabled: opts.waguri || true,
     waguriUrl: opts.waguriUrl,
-    companionUrl: opts.companionUrl
+    companionUrl
   });
 
   if (opts.json) {
@@ -153,14 +176,17 @@ export async function processUrl(url, opts) {
     }
     const frames = [];
     for (const img of imgs) {
-      const r = await fetch(img.url);
-      if (r.ok) {
-        const bytes = new Uint8Array(await r.arrayBuffer());
-        if (bytes[0] === 0xff && bytes[1] === 0xd8) frames.push({ bytes });
+      const r = await fetch(img.url, { headers: res.headers || {} });
+      if (!r.ok) continue;
+      let bytes = new Uint8Array(await r.arrayBuffer());
+      if (bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+        const converted = transcodeImageToJpegViaPython(bytes);
+        if (converted) bytes = converted;
       }
+      if (bytes[0] === 0xff && bytes[1] === 0xd8) frames.push({ bytes });
     }
     if (!frames.length) {
-      console.error('[FAIL] No JPEG frames fetched for PDF export.');
+      console.error('[FAIL] No convertible image frames fetched for PDF export.');
       return 1;
     }
     const pdfBytes = buildPdfFromJpegs(frames, { preset: 'fit' });
@@ -176,22 +202,43 @@ export async function processUrl(url, opts) {
     return 0;
   }
 
+  // Multi-image carousel / gallery: download all items by default unless --audio
+  const imageItems = (res.items || []).filter((i) => i.type === 'image' && i.url);
+  if (!opts.audioOnly && imageItems.length > 1) {
+    let saved = 0;
+    for (let idx = 0; idx < imageItems.length; idx++) {
+      const it = imageItems[idx];
+      const { bytes, sniff } = await downloadFileBuffer(it.url, res.headers || {});
+      const ext = sniff?.ext || it.ext || 'jpg';
+      const name = formatFilename('{platform}_{title}_{quality}_{num}', { ...res, quality: 'orig', ext }, idx + 1);
+      const outPath = join(opts.outDir, name);
+      writeFileSync(outPath, bytes);
+      saved++;
+      console.log(`  [${saved}/${imageItems.length}] Saved: ${outPath} (${formatBytes(bytes.length)})`);
+    }
+    return 0;
+  }
+
   const picked = opts.audioOnly
     ? (res.formats.find((f) => f.hasAudio && !f.hasVideo) || res.formats[0])
     : res.formats[0];
-  const name = formatFilename('{platform}_{title}_{quality}_{num}', { ...res, quality: picked.quality, ext: picked.ext }, 1);
+  const { bytes, sniff } = await downloadFileBuffer(picked.url, picked.headers || res.headers || {});
+  const ext = (picked.sniffType && sniff?.ext) ? sniff.ext : (picked.ext || sniff?.ext || 'mp4');
+  const name = formatFilename('{platform}_{title}_{quality}_{num}', { ...res, quality: picked.quality, ext }, 1);
   const outPath = join(opts.outDir, name);
-  const bytes = await downloadFileStream(picked.url, outPath, picked.headers || {});
-  console.log(`  Saved: ${outPath} (${formatBytes(bytes)})`);
+  writeFileSync(outPath, bytes);
+  console.log(`  Saved: ${outPath} (${formatBytes(bytes.length)})`);
   return 0;
 }
 
 function printHelp() {
-  console.log(`Vexzha CLI v0.1.0-alpha.1
+  console.log(`Vexzha CLI v0.2.0-alpha.1
 
 Usage:
   vexzha <URL> [options]
   vexzha --batch <urls.txt> [options]
+  vexzha lens <file-or-url> [--json]
+  vexzha resolve <short-url> [--json]
   vexzha doctor [--json]
   vexzha                      Start interactive REPL
 
@@ -201,7 +248,7 @@ Options:
   --batch <file>              Process newline-separated URLs
   --waguri                    Enable Cloak-Waguri WAF sidecar escalation
   --waguri-url <url>          Override Cloak-Waguri URL (default http://127.0.0.1:8877)
-  --companion <url>           Use Companion yt-dlp/gallery-dl server (e.g. http://127.0.0.1:9090)
+  --companion <url>           Use Companion yt-dlp/gallery-dl server (default auto :9090)
   --adult                     Allow 18+ age-gated domains
   -o, --out <dir>             Output directory (default ./downloads)
   --json                      Print JSON metadata without downloading
@@ -242,6 +289,22 @@ export async function main(argv = process.argv.slice(2)) {
   if (opts.command === 'doctor') {
     const report = await runDoctor(opts);
     console.log(JSON.stringify(report, null, 2));
+    return 0;
+  }
+  if (opts.command === 'resolve') {
+    const res = await resolveLink(opts.url);
+    console.log(JSON.stringify(res, null, 2));
+    return res.ok ? 0 : 1;
+  }
+  if (opts.command === 'lens') {
+    const isUrl = /^https?:\/\//i.test(opts.url);
+    const bytes = !isUrl && existsSync(opts.url) ? new Uint8Array(readFileSync(opts.url)) : new Uint8Array(0);
+    const res = await inspectMediaOrigin({
+      bytes,
+      filename: isUrl ? '' : opts.url,
+      imageUrl: isUrl ? opts.url : ''
+    });
+    console.log(JSON.stringify(res, null, 2));
     return 0;
   }
   if (opts.batchFile) {

@@ -7,20 +7,38 @@ const KEYS = {
   AGE_OK: 'vexzha_age_ok'
 };
 
+export const MINERAL_PALETTES = [
+  { id: 'monolith', name: 'Monolith' },
+  { id: 'pure-ink', name: 'Pure Ink' },
+  { id: 'matcha', name: 'Matcha' },
+  { id: 'lily-dusk', name: 'Lily Dusk' },
+  { id: 'clay', name: 'Clay' },
+  { id: 'cobalt', name: 'Cobalt' },
+  { id: 'sakura', name: 'Sakura' },
+  { id: 'amber', name: 'Amber' }
+];
+
 export const DEFAULT_SETTINGS = {
-  theme: 'light',
-  palette: 'cobalt',
+  theme: 'system', // system | light | dark
+  oled: false,
+  palette: 'monolith',
   lang: 'en',
-  filenameTemplate: '{platform}_{title}_{quality}_{num}',
+  filenameTemplate: '{title}_{platform}_{quality}_{num}',
   storageFolder: 'Download/Vexzha',
-  maxWorkers: 4,
+  maxWorkers: 3,
   autoClipboard: true,
+  saveToPhotos: true,
+  recentsPrivacy: true,
+  stripTrackers: true,
+  ipv4Only: false,
   autoUpdateCheck: false,
-  waguriEnabled: true,
+  waguriEnabled: false,
   waguriUrl: 'http://127.0.0.1:8877',
-  companionUrl: 'http://127.0.0.1:9090',
+  companionUrl: '',
+  companionPin: '',
   showAdult: false,
-  lockScope: 'none' // none | all | gallery | history | adult
+  lockScope: 'none', // none | all | gallery | history | adult
+  density: '2x' // 2x | 3x | 4x | list
 };
 
 function readJson(key, fallback) {
@@ -84,9 +102,13 @@ export function getGalleryItems() {
 
 export function addGalleryItem(item) {
   const list = getGalleryItems();
-  const next = [{ id: item.id || `gal_${Date.now()}`, createdAt: new Date().toISOString(), ...item }, ...list].slice(0, 300);
+  const next = [{ id: item.id || `gal_${Date.now()}`, favorite: false, createdAt: new Date().toISOString(), ...item }, ...list].slice(0, 400);
   writeJson(KEYS.GALLERY, next);
   return next;
+}
+
+export function updateGalleryList(list) {
+  writeJson(KEYS.GALLERY, list.slice(0, 400));
 }
 
 export function removeGalleryItem(id) {

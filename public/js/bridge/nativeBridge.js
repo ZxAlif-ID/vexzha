@@ -5,8 +5,19 @@ export function getVexzhaNative() {
   return globalThis.VexzhaNative || null;
 }
 
+export function getVexzhaMedia() {
+  if (!globalThis.VexzhaMedia && globalThis.Capacitor?.Plugins?.VexzhaMedia) {
+    globalThis.VexzhaMedia = globalThis.Capacitor.Plugins.VexzhaMedia;
+  }
+  return globalThis.VexzhaMedia || null;
+}
+
+export function getIOSBridge() {
+  return globalThis.VexzhaIOSBridge || null;
+}
+
 export function isCapacitorNative() {
-  return Boolean(globalThis.Capacitor?.isNativePlatform?.() || getVexzhaNative());
+  return Boolean(globalThis.Capacitor?.isNativePlatform?.() || getVexzhaNative() || getIOSBridge());
 }
 
 export async function readClipboardText() {
@@ -21,6 +32,21 @@ export async function readClipboardText() {
     }
   } catch {}
   return '';
+}
+
+export async function writeClipboardText(text) {
+  try {
+    const capClip = globalThis.Capacitor?.Plugins?.Clipboard;
+    if (capClip?.write) {
+      await capClip.write({ string: String(text || '') });
+      return true;
+    }
+    if (globalThis.navigator?.clipboard?.writeText) {
+      await globalThis.navigator.clipboard.writeText(String(text || ''));
+      return true;
+    }
+  } catch {}
+  return false;
 }
 
 export async function triggerHaptic(type = 'light') {
@@ -46,10 +72,15 @@ export function saveBlobToBrowser(blob, filename) {
 }
 
 export async function saveBytesToDevice(bytes, filename, mime = 'application/octet-stream', subdir = 'Download/Vexzha') {
-  if (globalThis.VexzhaNative?.saveFileBytes) {
-    const bin = Array.from(bytes, (b) => String.fromCharCode(b)).join('');
+  const native = getVexzhaNative();
+  if (native?.saveFileBytes) {
+    const chunkSize = 0x8000;
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
     const base64 = btoa(bin);
-    return globalThis.VexzhaNative.saveFileBytes({ filename, mime, subdir, base64 });
+    return native.saveFileBytes({ filename, mime, subdir, base64 });
   }
   const blob = new Blob([bytes], { type: mime });
   saveBlobToBrowser(blob, filename);
@@ -57,8 +88,12 @@ export async function saveBytesToDevice(bytes, filename, mime = 'application/oct
 }
 
 export async function nativeDownloadUrl(url, filename, headers = {}, subdir = 'Download/Vexzha', onProgress = null) {
-  if (globalThis.VexzhaNative?.downloadFile) {
-    return globalThis.VexzhaNative.downloadFile({ url, filename, headers, subdir });
+  const native = getVexzhaNative();
+  if (native?.downloadFile) {
+    const res = await native.downloadFile({ url, filename, headers, subdir });
+    const ios = getIOSBridge();
+    if (ios?.saveToCameraRoll && res?.path) ios.saveToCameraRoll(res.path);
+    return res;
   }
 
   const resp = await fetch(url, { headers });
@@ -89,13 +124,61 @@ export async function nativeDownloadUrl(url, filename, headers = {}, subdir = 'D
   return { ok: true, bytes: loaded, filename };
 }
 
+export async function openLiveSniffer(url = 'https://') {
+  const native = getVexzhaNative();
+  if (native?.openLiveSniffer) {
+    return native.openLiveSniffer({ url });
+  }
+  const ios = getIOSBridge();
+  if (ios?.openSnifferBrowser) {
+    ios.openSnifferBrowser(url);
+    return { ok: true, launched: 'ios' };
+  }
+  return { ok: false, webFallback: true };
+}
+
+export async function pickSaveFolder() {
+  const native = getVexzhaNative();
+  if (native?.pickSaveDirectory) {
+    return native.pickSaveDirectory();
+  }
+  return { ok: false, unsupported: true };
+}
+
+export async function setRecentsPrivacyHidden(hidden) {
+  const native = getVexzhaNative();
+  if (native?.setRecentsHidden) {
+    return native.setRecentsHidden({ hidden: Boolean(hidden) });
+  }
+  const ios = getIOSBridge();
+  if (ios?.setPrivacyBlur) {
+    ios.setPrivacyBlur(Boolean(hidden));
+    return { ok: true };
+  }
+  return { ok: false };
+}
+
+export async function dumpDeviceDiagnostics() {
+  const native = getVexzhaNative();
+  if (native?.dumpDiagnosticLog) {
+    return native.dumpDiagnosticLog();
+  }
+  return { ok: false, unsupported: true };
+}
+
 export async function biometricVerify(reason = 'Unlock Vexzha Vault') {
   const bio = globalThis.Capacitor?.Plugins?.NativeBiometric;
-  if (!bio?.verifyIdentity) return { ok: false, unavailable: true };
-  try {
-    await bio.verifyIdentity({ reason, title: 'Vexzha Vault' });
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err?.message || 'Biometric rejected' };
+  if (bio?.verifyIdentity) {
+    try {
+      await bio.verifyIdentity({ reason, title: 'Vexzha Vault' });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Biometric rejected' };
+    }
   }
+  const native = getVexzhaNative();
+  if (native?.authenticateBiometric) {
+    return native.authenticateBiometric({ reason });
+  }
+  return { ok: false, unavailable: true };
 }

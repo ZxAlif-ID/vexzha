@@ -1,10 +1,13 @@
-"""Vexzha Optional Companion FastAPI Server (yt-dlp + gallery-dl + SSE + Cloak-Waguri)."""
+"""Vexzha Optional Companion FastAPI Server (Sidecar API + Access PIN + Range Proxy + SSE)."""
 
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
+import re
+import sys
 import threading
 import time
 import urllib.request
@@ -14,9 +17,13 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from engine import (
+COMPANION_DIR = Path(__file__).resolve().parent
+if str(COMPANION_DIR) not in sys.path:
+    sys.path.insert(0, str(COMPANION_DIR))
+
+from engine import (  # noqa: E402
     DEFAULT_DATA_DIR,
     DEFAULT_WAGURI_URL,
     HistoryStore,
@@ -27,17 +34,38 @@ from engine import (
     sanitize_filename,
 )
 
+REPO_ROOT = COMPANION_DIR.parent
+PUBLIC_DIR = (REPO_ROOT / "public").resolve()
+
 PORT = int(os.environ.get("VEXZHA_PORT", "9090"))
 HOST = os.environ.get("VEXZHA_HOST", "0.0.0.0")
-DATA_DIR = DEFAULT_DATA_DIR
+MODE = os.environ.get("VEXZHA_MODE", "lan").strip().lower() or "lan"
+ACCESS_PIN = os.environ.get("VEXZHA_ACCESS_PIN", "").strip()
+
+DATA_DIR = Path(os.environ.get("VEXZHA_DATA_DIR") or DEFAULT_DATA_DIR)
 DOWNLOADS_DIR = DATA_DIR / "downloads"
 COOKIE_FILE = DATA_DIR / "cookies.txt"
+RUNTIME_FILE = DATA_DIR / "runtime.json"
 DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
+
+MIME_OVERRIDES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".txt": "text/plain; charset=utf-8",
+}
 
 history_db = HistoryStore(DATA_DIR / "vexzha.db")
 tasks: dict[str, dict[str, Any]] = {}
 
-app = FastAPI(title="Vexzha Companion", version="0.1.0-alpha.1")
+app = FastAPI(title="Vexzha Companion", version="0.2.0-alpha.1")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -46,9 +74,143 @@ app.add_middleware(
 )
 
 
+def _pin_matches(candidate: str) -> bool:
+    if not ACCESS_PIN:
+        return True
+    if not candidate:
+        return False
+    return hmac.compare_digest(candidate.encode("utf-8"), ACCESS_PIN.encode("utf-8"))
+
+
+def _resolve_static_file(base_dir: Path, subpath: str) -> Path:
+    rel = (subpath or "").lstrip("/").replace("\\", "/")
+    target = (base_dir / rel).resolve()
+    if not target.is_relative_to(base_dir) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return target
+
+
+def _serve_file(path: Path) -> FileResponse:
+    media_type = MIME_OVERRIDES.get(path.suffix.lower())
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "no-store"})
+
+
+def _load_safe_runtime() -> dict[str, Any]:
+    if not RUNTIME_FILE.is_file():
+        return {}
+    try:
+        raw = json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        blocked_keys = {"pin", "access_pin", "token", "secret", "password"}
+        return {k: v for k, v in raw.items() if k.lower() not in blocked_keys}
+    except Exception:
+        return {}
+
+
+def _recover_media_from_waguri_html(html: str, url: str) -> dict[str, Any] | None:
+    if not html:
+        return None
+    title_m = re.search(r"<meta\s+property=[\"']og:title[\"']\s+content=[\"']([^\"']+)[\"']", html, re.I)
+    if not title_m:
+        title_m = re.search(r"<title>([^<]+)</title>", html, re.I)
+    title = title_m.group(1).strip() if title_m else "Waguri Extracted Media"
+
+    formats: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for m in re.finditer(r"""https?://[^\s"'<>\\]+\.(?:mp4|m3u8|webm|mp3|m4a)(?:\?[^\s"'<>\\]*)?""", html, re.I):
+        u = m.group(0).replace("\\/", "/")
+        if u in seen:
+            continue
+        seen.add(u)
+        ext = "m3u8" if ".m3u8" in u.lower() else ("m4a" if ".m4a" in u.lower() else "mp4")
+        formats.append({
+            "id": f"wag_{len(formats)}",
+            "label": f"Recovered {ext.upper()}",
+            "ext": ext,
+            "quality": "Recovered",
+            "url": u,
+            "hasVideo": ext in ("mp4", "m3u8", "webm"),
+            "hasAudio": True,
+            "isHls": ext == "m3u8",
+        })
+        if len(formats) >= 8:
+            break
+
+    if not formats:
+        og_img = re.search(r"<meta\s+property=[\"']og:image[\"']\s+content=[\"']([^\"']+)[\"']", html, re.I)
+        if og_img:
+            u = og_img.group(1)
+            formats.append({"id": "wag_img", "label": "Recovered Image", "ext": "jpg", "quality": "OG", "url": u, "hasVideo": False, "hasAudio": False})
+
+    if not formats:
+        return None
+    from urllib.parse import urlparse
+    host = urlparse(url).netloc.lower().removeprefix("www.") or "web"
+    return {
+        "ok": True,
+        "engine": "companion+waguri_reparse",
+        "platform": host,
+        "platformKey": host.split(".")[0],
+        "title": title,
+        "formats": formats,
+        "items": [{"index": i, "type": "video" if f["hasVideo"] else "image", "url": f["url"], "ext": f["ext"]} for i, f in enumerate(formats)],
+        "sourceUrl": url,
+    }
+
+
+@app.middleware("http")
+async def pin_guard_middleware(request: Request, call_next: Any) -> Response:
+    path = request.url.path
+    if path == "/health" or not ACCESS_PIN:
+        return await call_next(request)
+
+    query_pin = (request.query_params.get("pin") or "").strip()
+    header_pin = (request.headers.get("x-vexzha-pin") or "").strip()
+    cookie_pin = (request.cookies.get("vexzha_pin") or "").strip()
+
+    query_valid = bool(query_pin) and _pin_matches(query_pin)
+    is_authorized = query_valid or _pin_matches(header_pin) or _pin_matches(cookie_pin)
+
+    if path.startswith("/api/") and not is_authorized:
+        return JSONResponse(
+            {"ok": False, "code": "PIN_REQUIRED", "error": "Valid Access PIN required"},
+            status_code=401,
+        )
+
+    response = await call_next(request)
+    if query_valid:
+        response.set_cookie(
+            key="vexzha_pin",
+            value=ACCESS_PIN,
+            httponly=True,
+            samesite="lax",
+            max_age=86400,
+        )
+    return response
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "service": "vexzha-companion", "version": "0.1.0-alpha.1"}
+    return {
+        "ok": True,
+        "service": "vexzha-companion",
+        "version": "0.2.0-alpha.1",
+        "mode": MODE,
+        "pin_required": bool(ACCESS_PIN),
+    }
+
+
+@app.get("/api/network")
+def api_network() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "mode": MODE,
+        "host": HOST,
+        "port": PORT,
+        "pin_required": bool(ACCESS_PIN),
+        "runtime": _load_safe_runtime(),
+    }
 
 
 @app.get("/api/waguri/status")
@@ -85,8 +247,30 @@ async def api_extract(request: Request) -> dict[str, Any]:
     if not res.get("ok"):
         wag = await asyncio.to_thread(relay_waguri, url, DEFAULT_WAGURI_URL)
         if wag.get("ok"):
+            recovered = _recover_media_from_waguri_html(wag.get("html") or "", wag.get("final_url") or url)
+            if recovered:
+                return recovered
             res["waguri_hint"] = wag.get("final_url") or url
     return res
+
+
+@app.get("/api/proxy")
+async def api_proxy(url: str, referer: str = "", request: Request = None) -> Response:
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Valid http/https URL required")
+    headers = {"User-Agent": "Mozilla/5.0"}
+    if referer:
+        headers["Referer"] = referer
+    if request and request.headers.get("range"):
+        headers["Range"] = request.headers["range"]
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = resp.read(6 * 1024 * 1024)
+            ctype = resp.headers.get("Content-Type", "application/octet-stream")
+            return Response(content=data, status_code=resp.status, media_type=ctype)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
 def _run_download(task_id: str, url: str, dest: Path, meta: dict[str, Any]) -> None:
@@ -198,11 +382,24 @@ def api_browse(platform: str = "wallhaven", q: str = "", limit: int = 12) -> dic
             url = f"https://danbooru.donmai.us/posts.json?limit={min(24, limit)}&tags={urllib.request.quote(q or 'rating:general')}"
         else:
             url = f"https://wallhaven.cc/api/v1/search?q={urllib.request.quote(q)}&purity=100"
-        req = urllib.request.Request(url, headers={"User-Agent": "VexzhaCompanion/0.1"})
+        req = urllib.request.Request(url, headers={"User-Agent": "VexzhaCompanion/0.2"})
         with urllib.request.urlopen(req, timeout=10) as resp:
             return {"ok": True, "platform": platform, "data": json.loads(resp.read().decode("utf-8"))}
     except Exception as exc:
         return {"ok": False, "platform": platform, "error": str(exc)}
+
+
+@app.get("/")
+def serve_root() -> FileResponse:
+    return _serve_file(_resolve_static_file(PUBLIC_DIR, "index.html"))
+
+
+@app.get("/{subpath:path}")
+def serve_public_asset(subpath: str) -> FileResponse:
+    if subpath.startswith("api/") or subpath == "api" or subpath == "health":
+        raise HTTPException(status_code=404, detail="Not found")
+    rel = "favicon.svg" if subpath == "favicon.ico" else subpath
+    return _serve_file(_resolve_static_file(PUBLIC_DIR, rel))
 
 
 if __name__ == "__main__":

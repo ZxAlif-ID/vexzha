@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseCliArgs, runDoctor } from '../cli/index.js';
+
+const CLI_DIR = dirname(fileURLToPath(import.meta.url));
 
 test('parseCliArgs handles audio, pdf, waguri, adult, batch, and doctor flags', () => {
   const a = parseCliArgs(['https://youtube.com/post/Ugkx123', '-p', '--waguri', '--adult', '-o', 'out']);
@@ -24,7 +27,7 @@ test('runDoctor returns valid platform count and fresh scraper bundle info', asy
 });
 
 test('CLI --help exits 0 cleanly', () => {
-  const cliPath = resolve(process.cwd(), 'cli/index.js');
+  const cliPath = resolve(CLI_DIR, '../cli/index.js');
   const out = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
   assert.match(out, /Vexzha CLI/);
   assert.match(out, /--waguri/);

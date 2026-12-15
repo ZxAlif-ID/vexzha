@@ -1,0 +1,313 @@
+/* Vexzha Monolith — Pure Mobile App Frame + Thumb-Zone Command Dock */
+.app-frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  inline-size: 100%;
+  max-inline-size: 460px;
+  min-block-size: 100dvh;
+  margin-inline: auto;
+  background-color: var(--surface-canvas);
+  background-image: radial-gradient(var(--dot-grid) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+@media (min-width: 520px) {
+  .app-frame {
+    border-inline: 1px solid var(--border-hairline);
+  }
+}
+
+.topbar {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 30;
+  padding-block-start: env(safe-area-inset-top, 0px);
+  background: var(--surface-glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-block-end: 1px solid var(--border-hairline);
+  transition: transform var(--dur-mid) var(--ease-spring);
+}
+
+@container scroll-state((scrolled: bottom) and (scrollable: top)) {
+  .topbar:not(:focus-within) {
+    transform: translateY(-100%);
+  }
+}
+
+.topbar.is-hidden:not(:focus-within) {
+  transform: translateY(-100%);
+}
+
+.topbar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  block-size: 52px;
+  padding-inline: var(--sp-4);
+}
+
+.brand-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 1.05rem;
+  letter-spacing: -0.025em;
+  text-decoration: none;
+  color: var(--ink-primary);
+}
+
+.brand-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-tray);
+  color: var(--ink-primary);
+  cursor: pointer;
+  position: relative;
+  transition: background-color var(--dur-fast) var(--ease-spring), border-color var(--dur-fast) var(--ease-spring), transform var(--dur-fast) var(--ease-spring);
+}
+
+.icon-btn:hover {
+  background: var(--surface-well);
+  border-color: var(--border-strong);
+}
+
+.signal-dot {
+  position: absolute;
+  inset-block-start: 7px;
+  inset-inline-end: 7px;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: var(--r-pill);
+  background-color: var(--signal-dot);
+}
+
+.stage-pane {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  padding-inline: var(--sp-4);
+  padding-block-start: var(--sp-4);
+  padding-block-end: calc(168px + env(safe-area-inset-bottom, 0px));
+}
+
+.view-panel {
+  display: block;
+}
+
+.view-panel[hidden] {
+  display: none;
+}
+
+/* Bottom Thumb-Zone Command Dock Wrapper */
+.bottom-zone {
+  position: fixed;
+  inset-block-end: 0;
+  inset-inline: 0;
+  z-index: 40;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-inline: var(--sp-3);
+  padding-block-end: calc(var(--sp-3) + env(safe-area-inset-bottom, 0px));
+}
+
+.bottom-zone > * {
+  pointer-events: auto;
+  inline-size: 100%;
+  max-inline-size: 436px;
+}
+
+/* Slim Transfer Strip Above Dock */
+.queue-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px;
+  border-radius: var(--r-lg);
+  background: var(--surface-glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border-hairline);
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease-spring);
+}
+
+.queue-strip[hidden] {
+  display: none;
+}
+
+.queue-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  font-size: 0.8rem;
+}
+
+.queue-track {
+  position: relative;
+  block-size: 3px;
+  border-radius: var(--r-pill);
+  background: var(--surface-well);
+  overflow: hidden;
+}
+
+.queue-fill {
+  position: relative;
+  block-size: 100%;
+  background: var(--ink-primary);
+  border-radius: var(--r-pill);
+  transition: transform var(--dur-mid) var(--ease-spring);
+  transform-origin: left center;
+}
+
+.queue-fill::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  inline-size: 6px;
+  background: var(--signal-dot);
+}
+
+/* Thumb-Zone URL Intake Bar */
+.thumb-intake {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  border-radius: var(--r-lg);
+  background: var(--surface-tray);
+  border: 1px solid var(--border-hairline);
+}
+
+.thumb-intake[hidden] {
+  display: none;
+}
+
+.thumb-input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: 44px;
+  padding-inline: 10px;
+  border: none;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 0.92rem;
+}
+
+.thumb-input::placeholder {
+  color: var(--ink-muted);
+}
+
+.thumb-input:focus {
+  outline: none;
+}
+
+.shutter-btn {
+  position: relative;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 46px;
+  block-size: 46px;
+  border-radius: var(--r-md);
+  border: none;
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease-spring), opacity var(--dur-fast) var(--ease-spring);
+}
+
+.shutter-dot {
+  position: absolute;
+  inset-block-start: 6px;
+  inset-inline-end: 6px;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: var(--r-pill);
+  background: var(--signal-dot);
+}
+
+/* Floating Liquid Glass Capsule Navigation Dock */
+.capsule-dock {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 6px;
+  border-radius: var(--r-xl);
+  background: var(--surface-glass);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid var(--border-hairline);
+}
+
+.dock-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-block-size: 48px;
+  padding-block: 5px;
+  border-radius: var(--r-lg);
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-spring), color var(--dur-fast) var(--ease-spring), transform var(--dur-fast) var(--ease-spring);
+}
+
+.dock-tab[aria-selected="true"] {
+  background: var(--accent-primary);
+  color: var(--accent-fg);
+}
+
+/* Toast Stack */
+.toast-stack {
+  position: fixed;
+  inset-block-start: calc(64px + env(safe-area-inset-top, 0px));
+  inset-inline: var(--sp-4);
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  pointer-events: none;
+}
+
+.toast {
+  max-inline-size: 400px;
+  padding: 10px 16px;
+  border-radius: var(--r-pill);
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  font-size: 0.84rem;
+  font-weight: 500;
+  border: 1px solid var(--border-strong);
+  pointer-events: auto;
+}
+
+.toast--err {
+  background: var(--err-ink);
+  color: var(--cta-fg);
+}

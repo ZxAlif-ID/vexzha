@@ -9,7 +9,6 @@ export function parseAdultHtml(html, sourceUrl, key) {
   const title = ogTitle ? decodeHtmlEntities(ogTitle[1]) : `${key} Media`;
   const thumb = ogImg ? decodeHtmlEntities(ogImg[1]) : '';
 
-  // PornHub mediaDefinitions
   if (key === 'pornhub') {
     const defs = extractBalancedJson(html, /"mediaDefinitions"\s*:\s*/);
     if (Array.isArray(defs)) {
@@ -40,7 +39,6 @@ export function parseAdultHtml(html, sourceUrl, key) {
     }
   }
 
-  // XVideos / XNXX html5player setters
   if (key === 'xvideos' || key === 'xnxx') {
     const high = /html5player\.setVideoUrlHigh\(['"]([^'"]+)['"]\)/.exec(html);
     const low = /html5player\.setVideoUrlLow\(['"]([^'"]+)['"]\)/.exec(html);
@@ -50,7 +48,6 @@ export function parseAdultHtml(html, sourceUrl, key) {
     if (low) formats.push({ id: 'xv_low', label: 'Video SD (MP4)', ext: 'mp4', quality: 'SD', url: low[1], hasVideo: true, hasAudio: true });
   }
 
-  // nHentai gallery JSON
   if (key === 'nhentai') {
     const g = extractBalancedJson(html, /window\._gallery\s*=\s*JSON\.parse\(/);
     const mediaId = g?.media_id;
@@ -78,7 +75,6 @@ export function parseAdultHtml(html, sourceUrl, key) {
     }
   }
 
-  // Universal adult video tag / stream scan (XHamster, SpankBang, RedTube, Eporner, ThisVid)
   if (!formats.length) {
     for (const m of html.matchAll(/https?:\/\/[^"'\s<>]+\.(?:mp4|m3u8)(?:\?[^"'\s<>]*)?/gi)) {
       const u = decodeHtmlEntities(m[0].replace(/\\\//g, '/'));
@@ -125,7 +121,35 @@ export async function extractAdult(url, ctx, key) {
     });
   }
 
-  let res = await ctx.fetchText(url, { headers: { Cookie: ctx.cookies || '' } });
+  if (key === 'ehentai') {
+    const gm = /e[-x]hentai\.org\/g\/(\d+)\/([a-f0-9]+)/i.exec(url);
+    if (gm) {
+      const api = await ctx.fetchJson('https://api.e-hentai.org/api.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ method: 'gdata', gidlist: [[Number(gm[1]), gm[2]]], namespace: 1 })
+      });
+      const meta = api.data?.gmetadata?.[0];
+      if (meta && !meta.error) {
+        return buildMediaResult({
+          engine: 'ehentai_api',
+          platform: 'E-Hentai',
+          platformKey: 'ehentai',
+          contentType: 'image',
+          isAdult: true,
+          title: decodeHtmlEntities(meta.title || `Gallery #${gm[1]}`),
+          author: meta.uploader || '',
+          thumbnail: meta.thumb || '',
+          items: meta.thumb ? [{ index: 0, type: 'image', url: meta.thumb, thumbnail: meta.thumb, ext: 'jpg', title: 'Cover' }] : [],
+          formats: meta.thumb ? [{ id: 'eh_cov', label: `Cover (${meta.filecount || '?'} pages total)`, ext: 'jpg', quality: 'Cover', url: meta.thumb, hasVideo: false, hasAudio: false }] : [],
+          sourceUrl: url,
+          warnings: [`Gallery has ${meta.filecount || '?'} pages; use Live Sniffer or Companion gallery-dl for full page batch.`]
+        });
+      }
+    }
+  }
+
+  const res = await ctx.fetchText(url, { headers: { Cookie: ctx.cookies || '' } });
   let parsed = parseAdultHtml(res.body, url, key);
 
   if (!parsed && (isWafChallenge(res.status, res.headers, res.body) || !res.ok) && ctx.waguri) {
@@ -133,7 +157,7 @@ export async function extractAdult(url, ctx, key) {
     if (w.ok && w.html) parsed = parseAdultHtml(w.html, url, key);
   }
 
-  return parsed || buildErrorResult(url, `No downloadable media streams found on ${key}`, {
+  return parsed || buildErrorResult(url, `No downloadable media streams found on ${key}; try Live Sniffer.`, {
     platform: key,
     platformKey: key,
     isAdult: true

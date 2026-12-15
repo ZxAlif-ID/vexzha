@@ -1,24 +1,45 @@
 <!doctype html>
-<html lang="en" dir="ltr" data-theme="light" data-palette="cobalt">
+<html lang="en" dir="ltr" data-theme="dark" data-palette="monolith" data-oled="false">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Vexzha Android Quick Save share overlay.">
-  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-  <title>Vexzha Quick Save</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem('vexzha_settings_v1');
+        var s = raw ? JSON.parse(raw) : {};
+        var theme = s.theme === 'dark' || s.theme === 'light' || s.theme === 'system' ? s.theme : 'dark';
+        document.documentElement.setAttribute('data-theme', theme);
+        document.documentElement.setAttribute('data-palette', s.palette || 'monolith');
+        document.documentElement.setAttribute('data-oled', String(Boolean(s.oled)));
+      } catch (e) {}
+    })();
+  </script>
+  <title>Vexzha Quick Share</title>
   <link rel="stylesheet" href="./css/style.css">
 </head>
-<body>
-  <main class="container" style="padding-block: var(--space-lg); max-inline-size: 520px;">
-    <article class="cut cut-pad stack-md">
-      <div class="row-item">
-        <strong>Vexzha Quick Save</strong>
-        <span class="status-inline status-inline--accent">Share overlay</span>
+<body style="background:transparent;">
+  <div class="bottom-zone" style="padding-block-end:calc(16px + env(safe-area-inset-bottom, 0px));">
+    <section class="stage-card" style="inline-size:100%;max-inline-size:440px;">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <div class="stack-xs" style="min-inline-size:0;flex:1 1 auto;">
+          <h1 class="sheet-title" id="sh-title">Vexzha Quick Save</h1>
+          <span class="tiny mono" id="sh-url">Detecting shared URL...</span>
+        </div>
+        <button type="button" class="btn btn--sm" id="sh-close">Close</button>
       </div>
-      <div id="share-status" class="stack-xs muted">Waiting for link...</div>
-      <div id="share-actions" class="cluster"></div>
-    </article>
-  </main>
+      <div class="stack-md" style="padding:16px;" id="sh-body">
+        <div>
+          <label class="field-label" for="sh-rename">Filename</label>
+          <input class="field-input" id="sh-rename" type="text" placeholder="Media filename">
+        </div>
+        <div class="hairline-list" id="sh-formats"></div>
+        <button type="button" class="btn btn--primary" id="sh-go" style="inline-size:100%;">Download in Background</button>
+      </div>
+    </section>
+  </div>
   <script src="./js/scrapers/bundle.js"></script>
   <script type="module" src="./js/share.js"></script>
 </body>

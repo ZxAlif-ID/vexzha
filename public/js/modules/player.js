@@ -1,0 +1,181 @@
+import { escapeHtml } from '../utils/filename.js';
+import { saveBytesToDevice } from '../bridge/nativeBridge.js';
+
+function fmtTime(sec) {
+  if (!Number.isFinite(sec) || sec <= 0) return '00:00';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function createPlayerController({ onFindOrigin, toast }) {
+  const root = document.getElementById('vx-player-overlay');
+  const titleEl = document.getElementById('vp-title');
+  const metaEl = document.getElementById('vp-meta');
+  const badgeEl = document.getElementById('vp-badge');
+  const stage = document.getElementById('vp-stage');
+  const slot = document.getElementById('vp-media-slot');
+  const scrub = document.getElementById('vp-scrub');
+  const curEl = document.getElementById('vp-time-cur');
+  const durEl = document.getElementById('vp-time-dur');
+  const rippleL = document.getElementById('vp-ripple-l');
+  const rippleR = document.getElementById('vp-ripple-r');
+
+  const btnMute = document.getElementById('vp-mute');
+  const btnSpeed = document.getElementById('vp-speed');
+  const btnLoop = document.getElementById('vp-loop');
+  const btnRotate = document.getElementById('vp-rotate');
+  const btnFrame = document.getElementById('vp-frame');
+  const btnLens = document.getElementById('vp-lens');
+
+  let activeItem = null;
+  let activeMedia = null;
+  let speedIdx = 1;
+  const SPEEDS = [0.75, 1.0, 1.25, 1.5, 2.0];
+  let rotated = false;
+  let holdTimer = null;
+  let lastTap = 0;
+
+  function showRipple(el) {
+    el.hidden = false;
+    setTimeout(() => { el.hidden = true; }, 420);
+  }
+
+  function close() {
+    if (activeMedia?.pause) activeMedia.pause();
+    slot.innerHTML = '';
+    activeMedia = null;
+    root.hidden = true;
+    rotated = false;
+  }
+
+  document.getElementById('vp-back').addEventListener('click', close);
+
+  scrub.addEventListener('input', () => {
+    if (activeMedia && Number.isFinite(activeMedia.duration)) {
+      activeMedia.currentTime = (Number(scrub.value) / 100) * activeMedia.duration;
+    }
+  });
+
+  btnMute.addEventListener('click', () => {
+    if (!activeMedia) return;
+    activeMedia.muted = !activeMedia.muted;
+    btnMute.textContent = activeMedia.muted ? 'Unmute' : 'Mute';
+  });
+
+  btnSpeed.addEventListener('click', () => {
+    if (!activeMedia) return;
+    speedIdx = (speedIdx + 1) % SPEEDS.length;
+    activeMedia.playbackRate = SPEEDS[speedIdx];
+    btnSpeed.textContent = `${SPEEDS[speedIdx]}x`;
+  });
+
+  btnLoop.addEventListener('click', () => {
+    if (!activeMedia) return;
+    activeMedia.loop = !activeMedia.loop;
+    btnLoop.textContent = activeMedia.loop ? 'Loop On' : 'Loop';
+  });
+
+  btnRotate.addEventListener('click', () => {
+    rotated = !rotated;
+    slot.style.transform = rotated ? 'rotate(90deg) scale(1.25)' : '';
+  });
+
+  btnFrame.addEventListener('click', async () => {
+    if (!activeMedia || activeMedia.tagName !== 'VIDEO') return toast('Frame capture works on video playback.');
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = activeMedia.videoWidth || 1280;
+      canvas.height = activeMedia.videoHeight || 720;
+      canvas.getContext('2d').drawImage(activeMedia, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      await saveBytesToDevice(bytes, `frame_${Date.now()}.png`, 'image/png');
+      toast('Captured PNG frame to Downloads.');
+    } catch {
+      toast('CORS blocked pixel read on remote stream.', 'error');
+    }
+  });
+
+  btnLens.addEventListener('click', () => {
+    if (!activeItem) return;
+    const url = activeItem.url;
+    close();
+    onFindOrigin?.({ imageUrl: url, filename: activeItem.filename || activeItem.title || '' });
+  });
+
+  stage.addEventListener('pointerdown', (e) => {
+    if (!activeMedia) return;
+    holdTimer = setTimeout(() => {
+      if (activeMedia) {
+        activeMedia.playbackRate = 2.0;
+        btnSpeed.textContent = '2.0x';
+      }
+    }, 380);
+
+    const now = Date.now();
+    if (now - lastTap < 280) {
+      clearTimeout(holdTimer);
+      const rect = stage.getBoundingClientRect();
+      if (e.clientX - rect.left < rect.width * 0.45) {
+        activeMedia.currentTime = Math.max(0, (activeMedia.currentTime || 0) - 10);
+        showRipple(rippleL);
+      } else {
+        activeMedia.currentTime = (activeMedia.currentTime || 0) + 10;
+        showRipple(rippleR);
+      }
+      lastTap = 0;
+    } else {
+      lastTap = now;
+    }
+  });
+
+  stage.addEventListener('pointerup', () => {
+    clearTimeout(holdTimer);
+    if (activeMedia) {
+      activeMedia.playbackRate = SPEEDS[speedIdx];
+      btnSpeed.textContent = `${SPEEDS[speedIdx]}x`;
+    }
+  });
+
+  function open(item) {
+    activeItem = item;
+    titleEl.textContent = item.title || item.filename || 'Media';
+    metaEl.textContent = item.platform || 'Vexzha';
+    badgeEl.textContent = (item.category || 'media').toUpperCase();
+    speedIdx = 1;
+    btnSpeed.textContent = '1.0x';
+    btnMute.textContent = 'Mute';
+    btnLoop.textContent = 'Loop';
+    slot.style.transform = '';
+    curEl.textContent = '00:00';
+    durEl.textContent = '00:00';
+    scrub.value = '0';
+
+    if (item.category === 'video') {
+      slot.innerHTML = `<video playsinline controls src="${escapeHtml(item.url)}"></video>`;
+      activeMedia = slot.querySelector('video');
+      activeMedia.play().catch(() => {});
+    } else if (item.category === 'audio') {
+      slot.innerHTML = `<div class="stack-md" style="inline-size:88%;text-align:center;"><div class="pill" style="margin-inline:auto;">Audio Playback</div><audio controls src="${escapeHtml(item.url)}" style="inline-size:100%;"></audio></div>`;
+      activeMedia = slot.querySelector('audio');
+      activeMedia.play().catch(() => {});
+    } else {
+      slot.innerHTML = `<img src="${escapeHtml(item.url)}" alt="${escapeHtml(item.title || 'Preview')}">`;
+      activeMedia = null;
+    }
+
+    if (activeMedia) {
+      activeMedia.addEventListener('timeupdate', () => {
+        if (!activeMedia?.duration) return;
+        curEl.textContent = fmtTime(activeMedia.currentTime);
+        durEl.textContent = fmtTime(activeMedia.duration);
+        scrub.value = String(Math.round((activeMedia.currentTime / activeMedia.duration) * 100));
+      });
+    }
+
+    root.hidden = false;
+  }
+
+  return { open, close };
+}

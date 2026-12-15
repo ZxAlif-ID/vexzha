@@ -1,42 +1,30 @@
 # Vexzha User Guide
 
-## 1. Quick Start (Mobile App, Web Preview, or CLI)
+## 1. Mobile Installation (Android APK & iOS IPA)
 
-### Android APK (< 5 MB)
-1. Download `vexzha-vX.Y.Z-arm64-v8a.apk` (recommended for modern phones) or `universal.apk` from Releases.
+### Android (< 5 MB Split APK)
+1. Download `vexzha-vX.Y.Z-arm64-v8a.apk` (recommended for modern Android devices) or `universal.apk` from Releases.
 2. Verify checksums with `sha256sum -c SHA256SUMS.txt`.
-3. Install the APK. Share any link from YouTube, TikTok, Instagram, X, Pinterest, Reddit, or a browser directly to **Vexzha Quick Save**, or open Vexzha and paste any URL.
+3. Install and share links directly from any social app via **Share -> Vexzha Quick Save**, or paste URLs inside **Home**.
 
-### CLI (`vexzha`)
+### iOS (Unsigned `.ipa` Sideload)
+1. Download `vexzha-vX.Y.Z-ios-unsigned.ipa` from Releases or CI artifacts.
+2. Install using **AltStore**, **SideStore**, **Sideloadly**, or **TrollStore**.
+3. Open **Apple Files -> On My iPhone -> Vexzha** for exported files, allow Photos permission for Camera Roll saves, or automate sharing via `vexzha://extract?url=<encoded-url>`.
+
+## 2. Highlights & Studio Workflows
+
+- **Home (Thumb-Zone Intake + Live Media Stage):** Paste URLs or accept auto-clipboard peek, edit filename titles inline before downloading, copy captions, swipe multi-image carousels, view YouTube Community Polls, export PNG/JPG/WebP sets directly into a single PDF, or queue multiple URLs in **Batch**.
+- **Origin Lens:** Tap the crosshair icon in the top bar or **Tools -> Origin Lens** to compute 0ms local MD5 hashes, inspect EXIF/GPS/C2PA tags, trace Booru/anime origins, or launch visual matches in one tap.
+- **Live In-App Sniffer:** Tap the radar icon or **Tools -> Live Sniffer** to browse any guarded page inside an ad-filtered native WebView while capturing `.mp4`, `.m3u8`, `.mpd`, and `.m4a` streams automatically.
+- **Theme Studio (`Settings -> Appearance`):** Preview `System`, `Light (Stone Paper)`, `Dark (Anodized Obsidian)`, `Pure OLED Black`, and 8 Mineral Skins (`Monolith`, `Pure Ink`, `Matcha`, `Lily Dusk`, `Clay`, `Cobalt`, `Sakura`, `Amber`) in real time before applying.
+
+## 3. CLI Usage (`vexzha`)
+
 ```bash
-# Inspect environment & sidecar status
-node cli/index.js doctor
-
-# Download best video/media from any URL (incl. YouTube Community Posts)
+node cli/index.js doctor --json
 node cli/index.js "https://youtube.com/post/Ugkxyb27dsQHceMnhcfUR8x9BlaibyDIPZB4"
-
-# Export a photo carousel or Community Post images into a single PDF
-node cli/index.js "https://www.instagram.com/p/..." -p
-
-# Extract audio only
-node cli/index.js "https://www.youtube.com/watch?v=..." -a
-
-# Batch download from a text file (one URL per line)
-node cli/index.js --batch urls.txt
-
-# Force Cloak-Waguri WAF bypass on protected hosts
-node cli/index.js --waguri "https://protected-site.example/video"
-
-# Unlock 18+ domain routing in CLI
-node cli/index.js --adult "https://..."
+node cli/index.js "https://www.pixiv.net/artworks/..." -p
+node cli/index.js lens ./sample.png
+node cli/index.js resolve "https://sfl.gl/..."
 ```
-
-## 2. Optional Companion & Cloak-Waguri Pairing
-
-- **Cloak-Waguri (`http://127.0.0.1:8877`):** Start `cloak-waguri start --background` on your PC/host. Vexzha automatically escalates WAF/Cloudflare/SlardarWAF challenges (403/503) to Cloak-Waguri when auto-bypass is enabled in **Settings**.
-- **Vexzha Companion (`http://127.0.0.1:9090`):** Run `python companion/server.py` to unlock `yt-dlp` + `gallery-dl` extraction across 1,800+ sites, server-side `ffmpeg` muxing, Netscape `cookies.txt` import, and SSE realtime streaming progress.
-
-## 3. 18+ Adult Content Gate & Vault PIN
-
-- Adult platforms are hidden and locked behind the **18+ Age Gate** (`vexzha_age_ok = '1'`) by default.
-- Enable **Show Adult Platforms** in **Settings -> Privacy & Vault** and optionally protect Gallery/History/18+ Vault with a SHA-256 PIN or device biometrics.

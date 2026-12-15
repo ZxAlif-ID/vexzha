@@ -1,4 +1,4 @@
-name: Release APK & CLI
+name: Release Mobile (Android APK + iOS IPA)
 
 on:
   push:
@@ -15,36 +15,16 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  meta:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.calc.outputs.tag }}
+      version: ${{ steps.calc.outputs.version }}
+      prerelease: ${{ steps.calc.outputs.prerelease }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'pnpm'
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
-
+      - uses: actions/checkout@v4
       - name: Validate SemVer tag & version parity
-        id: meta
+        id: calc
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
@@ -73,6 +53,26 @@ jobs:
               f.write(f"prerelease={'true' if is_pre else 'false'}\n")
           EOF
 
+  build-android:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
       - name: Install, verify scrapers & run tests
         run: |
           pnpm install --frozen-lockfile --allow-build=esbuild || pnpm install --allow-build=esbuild
@@ -83,7 +83,7 @@ jobs:
 
       - name: Build R8 Split Release APKs
         env:
-          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -114,18 +114,64 @@ jobs:
             fi
             cp "$apk" release-assets/
           done
-          cd release-assets
-          sha256sum *.apk > SHA256SUMS.txt
-          md5sum *.apk > MD5SUMS.txt
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android-assets
+          path: release-assets/*.apk
+
+  build-ios:
+    needs: meta
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+      - name: Sync & build Unsigned iOS IPA
+        env:
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          pnpm install --frozen-lockfile --allow-build=esbuild || pnpm install --allow-build=esbuild
+          npx cap sync ios
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release -sdk iphoneos -archivePath build/Vexzha.xcarchive archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGNING_IDENTITY=""
+          mkdir -p Payload release-assets
+          cp -r build/Vexzha.xcarchive/Products/Applications/App.app Payload/
+          zip -r "release-assets/vexzha-v${VERSION}-ios-unsigned.ipa" Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-ios-assets
+          path: release-assets/*.ipa
+
+  publish:
+    needs: [meta, build-android, build-ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+          merge-multiple: true
+      - name: Generate checksums
+        run: |
+          cd all-assets
+          sha256sum *.apk *.ipa > SHA256SUMS.txt
+          md5sum *.apk *.ipa > MD5SUMS.txt
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: Vexzha ${{ steps.meta.outputs.tag }}
-          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
-          make_latest: ${{ steps.meta.outputs.prerelease == 'true' && 'false' || 'true' }}
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: Vexzha ${{ needs.meta.outputs.tag }}
+          prerelease: ${{ needs.meta.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.meta.outputs.prerelease == 'true' && 'false' || 'true' }}
           files: |
-            release-assets/*.apk
-            release-assets/SHA256SUMS.txt
-            release-assets/MD5SUMS.txt
+            all-assets/*.apk
+            all-assets/*.ipa
+            all-assets/SHA256SUMS.txt
+            all-assets/MD5SUMS.txt

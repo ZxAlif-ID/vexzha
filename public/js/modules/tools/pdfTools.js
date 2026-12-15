@@ -1,108 +1,54 @@
 import { formatBytes } from '../../utils/filename.js';
-import { buildPdfFromJpegs } from '../../utils/pdfWriter.js';
-import { saveBlobToBrowser, saveBytesToDevice } from '../../bridge/nativeBridge.js';
+import { buildPdfFromImages, buildPdfFromJpegs } from '../../utils/pdfWriter.js';
+import { getVexzhaMedia, saveBytesToDevice } from '../../bridge/nativeBridge.js';
 
-async function fileToJpegFrame(file, maxWidth = 0, quality = 0.9) {
-  const raw = new Uint8Array(await file.arrayBuffer());
-  if (!maxWidth && quality >= 0.95 && raw[0] === 0xff && raw[1] === 0xd8) {
-    return { bytes: raw };
+export function extractJpegFramesFromPdfBytes(pdfBytes) {
+  const frames = [];
+  for (let i = 0; i < pdfBytes.length - 4; i++) {
+    if (pdfBytes[i] === 0xff && pdfBytes[i + 1] === 0xd8 && pdfBytes[i + 2] === 0xff) {
+      for (let j = i + 4; j < pdfBytes.length - 1; j++) {
+        if (pdfBytes[j] === 0xff && pdfBytes[j + 1] === 0xd9) {
+          frames.push(pdfBytes.slice(i, j + 2));
+          i = j + 1;
+          break;
+        }
+      }
+    }
   }
-  const bmp = await createImageBitmap(file);
-  const w = maxWidth > 0 && maxWidth < bmp.width ? maxWidth : bmp.width;
-  const h = Math.round(bmp.height * (w / bmp.width));
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  canvas.getContext('2d').drawImage(bmp, 0, 0, w, h);
-  const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', quality));
-  return { bytes: new Uint8Array(await blob.arrayBuffer()), width: w, height: h };
+  return frames;
 }
 
 export function renderPdfTool(toolId, container, toast) {
   if (toolId === 'images-to-pdf') {
     container.innerHTML = `
       <div class="stack-md">
-        <div class="field">
-          <label class="field-label" for="t-pdf-imgs">Select images (JPG, PNG, WebP)</label>
-          <input class="input" id="t-pdf-imgs" type="file" accept="image/*" multiple>
+        <div>
+          <label class="field-label" for="t-i2p-files">Select images (JPG, PNG, WebP)</label>
+          <input class="field-input" id="t-i2p-files" type="file" accept="image/*" multiple>
         </div>
-        <label class="field">
-          <span class="field-label">Page layout preset</span>
-          <select class="select" id="t-pdf-preset">
-            <option value="fit">Fit to each image</option>
-            <option value="a4">A4 portrait</option>
+        <div>
+          <label class="field-label" for="t-i2p-preset">Page layout</label>
+          <select class="field-select" id="t-i2p-preset">
+            <option value="fit">Fit to image bounds</option>
+            <option value="a4">A4 Document</option>
             <option value="letter">US Letter</option>
           </select>
-        </label>
-        <button type="button" class="key key--primary" id="t-pdf-build">Build offline PDF</button>
-        <p class="muted" id="t-pdf-status">Built cleanly in-memory using pure-JS PDF 1.4 writer.</p>
-      </div>
-    `;
-
-    container.querySelector('#t-pdf-build').addEventListener('click', async () => {
-      const files = [...(container.querySelector('#t-pdf-imgs').files || [])];
-      if (!files.length) return toast('Select at least one image.', 'error');
-      const preset = container.querySelector('#t-pdf-preset').value;
-      const frames = [];
-      for (const f of files) frames.push(await fileToJpegFrame(f));
-      const pdfBytes = buildPdfFromJpegs(frames, { preset });
-      await saveBytesToDevice(pdfBytes, `vexzha_${files.length}pages.pdf`, 'application/pdf');
-      container.querySelector('#t-pdf-status').textContent = `Built PDF (${frames.length} pages, ${formatBytes(pdfBytes.length)})`;
-      toast('PDF exported successfully.', 'success');
-    });
-    return;
-  }
-
-  if (toolId === 'pdf-to-images') {
-    container.innerHTML = `
-      <div class="stack-md">
-        <div class="field">
-          <label class="field-label" for="t-p2i-file">Select PDF document</label>
-          <input class="input" id="t-p2i-file" type="file" accept="application/pdf">
         </div>
-        <label class="field">
-          <span class="field-label">Output format</span>
-          <select class="select" id="t-p2i-fmt">
-            <option value="jpg">JPEG</option>
-            <option value="png">PNG</option>
-          </select>
-        </label>
-        <button type="button" class="key key--primary" id="t-p2i-run">Render PDF pages</button>
-        <p class="muted" id="t-p2i-status">Uses Android native PdfRenderer on APK or extracts embedded JPEG pages directly in browser.</p>
+        <button type="button" class="btn btn--primary" id="t-i2p-run">Create PDF</button>
       </div>
     `;
-    container.querySelector('#t-p2i-run').addEventListener('click', async () => {
-      const f = container.querySelector('#t-p2i-file').files?.[0];
-      if (!f) return toast('Select a PDF file first.', 'error');
-      const fmt = container.querySelector('#t-p2i-fmt').value;
-      const status = container.querySelector('#t-p2i-status');
 
-      if (globalThis.VexzhaNative?.renderPdfPages) {
-        const bytes = new Uint8Array(await f.arrayBuffer());
-        const b64 = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''));
-        const res = await globalThis.VexzhaNative.renderPdfPages({ base64: b64, format: fmt });
-        status.textContent = res.ok ? `Rendered ${res.pages} pages to ${res.dir}` : (res.error || 'Failed');
-        return;
+    container.querySelector('#t-i2p-run').addEventListener('click', async () => {
+      const files = [...(container.querySelector('#t-i2p-files').files || [])];
+      if (!files.length) return toast('Pick at least one image.', 'error');
+      const frames = [];
+      for (const f of files) {
+        frames.push({ bytes: new Uint8Array(await f.arrayBuffer()) });
       }
-
-      // Extract raw JPEG streams inside PDF bytes cleanly when no native PdfRenderer is present
-      const bytes = new Uint8Array(await f.arrayBuffer());
-      let count = 0;
-      for (let i = 0; i < bytes.length - 4; i++) {
-        if (bytes[i] === 0xff && bytes[i + 1] === 0xd8 && bytes[i + 2] === 0xff) {
-          let end = i + 4;
-          while (end < bytes.length - 1 && !(bytes[end] === 0xff && bytes[end + 1] === 0xd9)) end++;
-          if (end < bytes.length - 1) {
-            const slice = bytes.slice(i, end + 2);
-            if (slice.length > 512) {
-              count++;
-              saveBlobToBrowser(new Blob([slice], { type: 'image/jpeg' }), `${f.name.replace(/\.pdf$/i, '')}_p${count}.jpg`);
-            }
-            i = end + 1;
-          }
-        }
-      }
-      status.textContent = count ? `Extracted ${count} embedded JPEG page(s).` : 'Open in Android APK for full vector PdfRenderer rasterization.';
+      const preset = container.querySelector('#t-i2p-preset').value;
+      const pdfBytes = await buildPdfFromImages(frames, { preset });
+      await saveBytesToDevice(pdfBytes, `vexzha_pack_${frames.length}p.pdf`, 'application/pdf');
+      toast(`Created PDF (${frames.length} pages, ${formatBytes(pdfBytes.length)})`);
     });
     return;
   }
@@ -110,54 +56,97 @@ export function renderPdfTool(toolId, container, toast) {
   if (toolId === 'pdf-compressor') {
     container.innerHTML = `
       <div class="stack-md">
-        <div class="field">
-          <label class="field-label" for="t-pcmp-file">Select PDF document</label>
-          <input class="input" id="t-pcmp-file" type="file" accept="application/pdf">
+        <div>
+          <label class="field-label" for="t-pc-file">Select PDF</label>
+          <input class="field-input" id="t-pc-file" type="file" accept="application/pdf,.pdf">
         </div>
-        <label class="field">
-          <span class="field-label">Compression preset</span>
-          <select class="select" id="t-pcmp-preset">
-            <option value="0.82">Low (High quality)</option>
-            <option value="0.62" selected>Balanced</option>
-            <option value="0.40">Extreme (Smallest size)</option>
+        <div>
+          <label class="field-label" for="t-pc-preset">Compression profile</label>
+          <select class="field-select" id="t-pc-preset">
+            <option value="0.8">Light (80% JPEG)</option>
+            <option value="0.6" selected>Balanced (60% JPEG)</option>
+            <option value="0.4">Smallest (40% JPEG)</option>
           </select>
-        </label>
-        <button type="button" class="key key--primary" id="t-pcmp-run">Compress PDF</button>
-        <p class="muted" id="t-pcmp-status">Re-encodes embedded JPEG image pages at target quality and strips redundant metadata.</p>
+        </div>
+        <button type="button" class="btn btn--primary" id="t-pc-run">Compress PDF</button>
+        <div class="hairline-list"><div class="hairline-row tiny" id="t-pc-stat">Uses native Android/iOS PDF renderer when on-device.</div></div>
       </div>
     `;
-    container.querySelector('#t-pcmp-run').addEventListener('click', async () => {
-      const f = container.querySelector('#t-pcmp-file').files?.[0];
-      if (!f) return toast('Select a PDF file first.', 'error');
-      const q = Number(container.querySelector('#t-pcmp-preset').value) || 0.62;
-      const bytes = new Uint8Array(await f.arrayBuffer());
-      const frames = [];
-      for (let i = 0; i < bytes.length - 4; i++) {
-        if (bytes[i] === 0xff && bytes[i + 1] === 0xd8 && bytes[i + 2] === 0xff) {
-          let end = i + 4;
-          while (end < bytes.length - 1 && !(bytes[end] === 0xff && bytes[end + 1] === 0xd9)) end++;
-          if (end < bytes.length - 1) {
-            const slice = bytes.slice(i, end + 2);
-            if (slice.length > 512) {
-              const bmp = await createImageBitmap(new Blob([slice], { type: 'image/jpeg' }));
-              const c = document.createElement('canvas');
-              c.width = bmp.width;
-              c.height = bmp.height;
-              c.getContext('2d').drawImage(bmp, 0, 0);
-              const outBlob = await new Promise((r) => c.toBlob(r, 'image/jpeg', q));
-              frames.push({ bytes: new Uint8Array(await outBlob.arrayBuffer()), width: bmp.width, height: bmp.height });
-            }
-            i = end + 1;
-          }
+
+    container.querySelector('#t-pc-run').addEventListener('click', async () => {
+      const file = container.querySelector('#t-pc-file').files?.[0];
+      if (!file) return toast('Select a PDF first.', 'error');
+      const q = Number(container.querySelector('#t-pc-preset').value) || 0.6;
+      const raw = new Uint8Array(await file.arrayBuffer());
+      const nativeMedia = getVexzhaMedia();
+      if (nativeMedia?.compressPdf && file.path) {
+        const out = await nativeMedia.compressPdf({ path: file.path, quality: Math.round(q * 100) });
+        if (out?.ok) {
+          container.querySelector('#t-pc-stat').textContent = `Compressed cleanly: ${out.filename}`;
+          return toast('Compressed via native PdfRenderer.');
         }
       }
-      if (!frames.length) {
-        return toast('No recompressible image streams found in this PDF.', 'error');
+
+      const rawFrames = extractJpegFramesFromPdfBytes(raw);
+      if (!rawFrames.length) return toast('Vector/text-only PDF requires native Android/iOS build.', 'error');
+      const recompressed = [];
+      for (const frame of rawFrames) {
+        const bmp = await createImageBitmap(new Blob([frame], { type: 'image/jpeg' }));
+        const canvas = document.createElement('canvas');
+        canvas.width = bmp.width;
+        canvas.height = bmp.height;
+        canvas.getContext('2d').drawImage(bmp, 0, 0);
+        bmp.close();
+        const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', q));
+        recompressed.push({ bytes: new Uint8Array(await blob.arrayBuffer()) });
       }
-      const outPdf = buildPdfFromJpegs(frames, { preset: 'fit' });
-      saveBlobToBrowser(new Blob([outPdf], { type: 'application/pdf' }), `${f.name.replace(/\.pdf$/i, '')}_compressed.pdf`);
-      container.querySelector('#t-pcmp-status').textContent = `Compressed ${formatBytes(f.size)} to ${formatBytes(outPdf.length)}`;
-      toast('PDF compressed.', 'success');
+      const outPdf = buildPdfFromJpegs(recompressed, { preset: 'fit' });
+      await saveBytesToDevice(outPdf, `${file.name.replace(/\.pdf$/i, '')}_compressed.pdf`, 'application/pdf');
+      container.querySelector('#t-pc-stat').textContent = `${formatBytes(raw.length)} -> ${formatBytes(outPdf.length)}`;
+      toast('Compressed PDF saved.');
+    });
+    return;
+  }
+
+  if (toolId === 'pdf-to-images') {
+    container.innerHTML = `
+      <div class="stack-md">
+        <div>
+          <label class="field-label" for="t-p2i-file">Select PDF</label>
+          <input class="field-input" id="t-p2i-file" type="file" accept="application/pdf,.pdf">
+        </div>
+        <div>
+          <label class="field-label" for="t-p2i-scale">Render scale</label>
+          <select class="field-select" id="t-p2i-scale">
+            <option value="1.5">1.5x (Fast)</option>
+            <option value="2" selected>2.0x (Sharp)</option>
+            <option value="3">3.0x (Ultra Print)</option>
+          </select>
+        </div>
+        <button type="button" class="btn btn--primary" id="t-p2i-run">Render Pages</button>
+        <div id="t-p2i-out" class="carousel-strip"></div>
+      </div>
+    `;
+    container.querySelector('#t-p2i-run').addEventListener('click', async () => {
+      const file = container.querySelector('#t-p2i-file').files?.[0];
+      if (!file) return toast('Select a PDF first.', 'error');
+      const scale = Number(container.querySelector('#t-p2i-scale').value) || 2;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const nativeMedia = getVexzhaMedia();
+      if (nativeMedia?.renderPdfPages) {
+        const bin = Array.from(bytes, (b) => String.fromCharCode(b)).join('');
+        const res = await nativeMedia.renderPdfPages({ base64: btoa(bin), scale });
+        if (res?.pages?.length) {
+          container.querySelector('#t-p2i-out').innerHTML = res.pages.map((p, i) => `
+            <div class="carousel-thumb"><img src="data:image/png;base64,${p}" alt="Page ${i + 1}"></div>
+          `).join('');
+          return toast(`Rendered ${res.pages.length} pages natively.`);
+        }
+      }
+      const frames = extractJpegFramesFromPdfBytes(bytes);
+      if (!frames.length) return toast('Open on Android/iOS app to render vector PDF pages natively.', 'error');
+      frames.forEach((f, idx) => saveBytesToDevice(f, `page_${idx + 1}.jpg`, 'image/jpeg'));
+      toast(`Saved ${frames.length} extracted pages.`);
     });
   }
 }

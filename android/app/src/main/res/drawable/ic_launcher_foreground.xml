@@ -4,16 +4,21 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Signal-orange mechanical indicator dot -->
     <path
-        android:pathData="M30,34 L54,76 L78,34"
-        android:strokeColor="#F8FAFC"
-        android:strokeWidth="7"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:fillColor="#E84C22"
+        android:pathData="M78,28 m-3.6,0 a3.6,3.6 0 1,0 7.2,0 a3.6,3.6 0 1,0 -7.2,0" />
+    <!-- Precision Prism-Aperture V-Mark blades -->
     <path
-        android:pathData="M43,34 L54,53 L65,34"
-        android:strokeColor="#93C5FD"
-        android:strokeWidth="5"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:fillColor="#F5F4F0"
+        android:pathData="M31,34 L51,34 L42,49 Z" />
+    <path
+        android:fillColor="#F5F4F0"
+        android:pathData="M56.5,34 L77,34 L67,48.5 L54.5,41 Z" />
+    <path
+        android:fillColor="#F5F4F0"
+        android:pathData="M31.5,39.5 L40.5,53 L48.8,70 L41,70 Z" />
+    <path
+        android:fillColor="#F5F4F0"
+        android:pathData="M68,51.5 L76.5,39.2 L58,76 L51,76 L58.5,58.5 Z" />
 </vector>

@@ -13,7 +13,6 @@ function bestThumb(thumbs) {
   const sorted = [...thumbs].sort((a, b) => ((b.width || 0) * (b.height || 0)) - ((a.width || 0) * (a.height || 0)));
   let url = sorted[0]?.url || '';
   if (url.startsWith('//')) url = 'https:' + url;
-  // Upgrade Googleusercontent/yt3 cropped sizing to full original when present
   if (url.includes('yt3.ggpht.com') && /=s\d+/.test(url)) {
     url = url.replace(/=s\d+[^?&#]*/, '=s0');
   }
@@ -47,6 +46,63 @@ export function extractYouTubeVideoId(url) {
   return m ? m[1] : '';
 }
 
+function parseStreamingFormats(streaming) {
+  const formats = [];
+  if (!streaming) return formats;
+  const combined = [...(streaming.formats || []), ...(streaming.adaptiveFormats || [])];
+  for (const f of combined) {
+    if (!f.url) continue;
+    const isAudio = String(f.mimeType || '').startsWith('audio/');
+    const isVideo = String(f.mimeType || '').startsWith('video/');
+    const extMatch = /\/([a-z0-9]+)/i.exec(f.mimeType || '');
+    const ext = extMatch ? extMatch[1].replace('mp4', isAudio ? 'm4a' : 'mp4') : (isAudio ? 'm4a' : 'mp4');
+    formats.push({
+      id: String(f.itag || formats.length),
+      label: isAudio ? `Audio ${Math.round((f.bitrate || 128000) / 1000)}kbps` : `${f.qualityLabel || f.quality || 'Video'} (${ext.toUpperCase()})`,
+      ext,
+      mime: String(f.mimeType || '').split(';')[0],
+      quality: f.qualityLabel || (isAudio ? 'audio' : 'video'),
+      bitrate: f.bitrate || 0,
+      filesize: Number(f.contentLength) || 0,
+      url: f.url,
+      hasVideo: isVideo,
+      hasAudio: isAudio || Boolean(f.audioQuality)
+    });
+  }
+  return formats;
+}
+
+async function fetchInnerTubeStreams(videoId, apiKey, ctx) {
+  const clients = [
+    { clientName: 'ANDROID_VR', clientVersion: '1.60.19', osName: 'Android', osVersion: '12' },
+    { clientName: 'IOS', clientVersion: '20.03.02', deviceModel: 'iPhone16,2' }
+  ];
+  for (const client of clients) {
+    const endpoint = apiKey
+      ? `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(apiKey)}`
+      : 'https://www.youtube.com/youtubei/v1/player';
+    const res = await ctx.fetchJson(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-YouTube-Client-Name': client.clientName === 'IOS' ? '5' : '28',
+        'X-YouTube-Client-Version': client.clientVersion
+      },
+      body: JSON.stringify({
+        videoId,
+        context: { client: { ...client, hl: 'en', gl: 'US' } },
+        contentCheckOk: true,
+        racyCheckOk: true
+      })
+    });
+    if (res.ok && res.data?.streamingData) {
+      const fmts = parseStreamingFormats(res.data.streamingData);
+      if (fmts.length) return { formats: fmts, details: res.data.videoDetails };
+    }
+  }
+  return null;
+}
+
 export function parseYouTubeCommunityHtml(html, sourceUrl) {
   const initialData = extractBalancedJson(html, /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*/);
   if (!initialData) return null;
@@ -65,15 +121,13 @@ export function parseYouTubeCommunityHtml(html, sourceUrl) {
   const items = [];
   const att = post.backstageAttachment || {};
 
-  // 1. Single Backstage Image
   if (att.backstageImageRenderer?.image?.thumbnails) {
     const imgUrl = bestThumb(att.backstageImageRenderer.image.thumbnails);
     if (imgUrl) {
-      items.push({ index: 0, type: 'image', url: imgUrl, thumbnail: imgUrl, ext: 'jpg', title: `${author} post image` });
+      items.push({ index: 0, type: 'image', url: imgUrl, thumbnail: imgUrl, ext: 'png', sniffType: true, title: `${author} post image` });
     }
   }
 
-  // 2. Multi-Image Carousel (postMultiImageRenderer)
   if (Array.isArray(att.postMultiImageRenderer?.images)) {
     att.postMultiImageRenderer.images.forEach((entry, idx) => {
       const thumbs = entry?.backstageImageRenderer?.image?.thumbnails;
@@ -84,21 +138,21 @@ export function parseYouTubeCommunityHtml(html, sourceUrl) {
           type: 'image',
           url: imgUrl,
           thumbnail: imgUrl,
-          ext: 'jpg',
+          ext: 'png',
+          sniffType: true,
           title: `${author} image ${idx + 1}`
         });
       }
     });
   }
 
-  // 3. Poll (pollRenderer)
   let poll = null;
   if (att.pollRenderer) {
     const pr = att.pollRenderer;
     const choices = (pr.choices || []).map((c) => {
       const imgUrl = c.image?.thumbnails ? bestThumb(c.image.thumbnails) : '';
       if (imgUrl) {
-        items.push({ index: items.length, type: 'image', url: imgUrl, thumbnail: imgUrl, ext: 'jpg', title: runsToText(c.text) || 'Poll option' });
+        items.push({ index: items.length, type: 'image', url: imgUrl, thumbnail: imgUrl, ext: 'png', sniffType: true, title: runsToText(c.text) || 'Poll option' });
       }
       return {
         text: runsToText(c.text),
@@ -113,7 +167,6 @@ export function parseYouTubeCommunityHtml(html, sourceUrl) {
     };
   }
 
-  // 4. Attached Video
   const attachedVideo = att.videoRenderer;
   const formats = [];
   if (attachedVideo?.videoId) {
@@ -133,8 +186,8 @@ export function parseYouTubeCommunityHtml(html, sourceUrl) {
       formats.push({
         id: `img_${idx}`,
         label: `Image ${idx + 1} (Original)`,
-        ext: it.ext || 'jpg',
-        mime: 'image/jpeg',
+        ext: it.ext || 'png',
+        sniffType: true,
         quality: 'Original',
         url: it.url,
         hasVideo: false,
@@ -168,7 +221,7 @@ export function parseYouTubeCommunityHtml(html, sourceUrl) {
 
 export async function extractYouTube(url, ctx) {
   if (isYouTubeCommunityPostUrl(url)) {
-    let res = await ctx.fetchText(url, {
+    const res = await ctx.fetchText(url, {
       headers: {
         Cookie: ctx.cookies || 'SOCS=CAI; CONSENT=YES+cb.20210328-17-p0.en+FX+299'
       }
@@ -177,14 +230,11 @@ export async function extractYouTube(url, ctx) {
     let parsed = parseYouTubeCommunityHtml(res.body, url);
     if (!parsed && (isWafChallenge(res.status, res.headers, res.body) || !res.ok) && ctx.waguri) {
       const w = await ctx.waguri.solveAndFetch(url, { mode: 'auto', captureContent: true });
-      if (w.ok && w.html) {
-        parsed = parseYouTubeCommunityHtml(w.html, url);
-      }
+      if (w.ok && w.html) parsed = parseYouTubeCommunityHtml(w.html, url);
     }
 
     if (parsed) return parsed;
 
-    // Fallback: OpenGraph metadata if post requires login or changed layout
     const ogTitle = /<meta\s+(?:property="og:title"|name="title")\s+content="([^"]+)"/i.exec(res.body);
     const ogDesc = /<meta\s+(?:property="og:description"|name="description")\s+content="([^"]+)"/i.exec(res.body);
     const ogImg = /<meta\s+property="og:image"\s+content="([^"]+)"/i.exec(res.body);
@@ -198,50 +248,33 @@ export async function extractYouTube(url, ctx) {
         title: ogTitle ? decodeHtmlEntities(ogTitle[1]) : 'YouTube Community Post',
         caption: ogDesc ? decodeHtmlEntities(ogDesc[1]) : '',
         thumbnail: imgUrl,
-        items: imgUrl ? [{ index: 0, type: 'image', url: imgUrl, thumbnail: imgUrl, ext: 'jpg', title: 'Post attachment' }] : [],
-        formats: imgUrl ? [{ id: 'og_img', label: 'Image (OG)', ext: 'jpg', quality: 'OG', url: imgUrl, hasVideo: false, hasAudio: false }] : [],
+        items: imgUrl ? [{ index: 0, type: 'image', url: imgUrl, thumbnail: imgUrl, ext: 'png', sniffType: true, title: 'Post attachment' }] : [],
+        formats: imgUrl ? [{ id: 'og_img', label: 'Image (OG)', ext: 'png', sniffType: true, quality: 'OG', url: imgUrl, hasVideo: false, hasAudio: false }] : [],
         sourceUrl: url,
-        warnings: ['Extracted via OpenGraph fallback; use Cloak-Waguri or Companion for full carousel/poll data if gated.']
+        warnings: ['Extracted via OpenGraph fallback; use Cloak-Waguri or Live Sniffer for full carousel/poll data if gated.']
       });
     }
     return buildErrorResult(url, 'Could not parse YouTube Community Post metadata', { platform: 'YouTube Community', platformKey: 'youtube' });
   }
 
-  // Video / Shorts / Playlist path
   const videoId = extractYouTubeVideoId(url);
   const pageRes = await ctx.fetchText(url, {
     headers: { Cookie: ctx.cookies || 'SOCS=CAI; CONSENT=YES+cb.20210328-17-p0.en+FX+299' }
   });
 
   const player = extractBalancedJson(pageRes.body, /var\s+ytInitialPlayerResponse\s*=\s*/);
-  const details = player?.videoDetails;
-  const streaming = player?.streamingData;
+  let details = player?.videoDetails;
+  let formats = parseStreamingFormats(player?.streamingData);
 
-  let formats = [];
-  if (streaming) {
-    const combined = [...(streaming.formats || []), ...(streaming.adaptiveFormats || [])];
-    for (const f of combined) {
-      if (!f.url) continue;
-      const isAudio = String(f.mimeType || '').startsWith('audio/');
-      const isVideo = String(f.mimeType || '').startsWith('video/');
-      const extMatch = /\/([a-z0-9]+)/i.exec(f.mimeType || '');
-      const ext = extMatch ? extMatch[1].replace('mp4', isAudio ? 'm4a' : 'mp4') : (isAudio ? 'm4a' : 'mp4');
-      formats.push({
-        id: String(f.itag || formats.length),
-        label: isAudio ? `Audio ${Math.round((f.bitrate || 128000) / 1000)}kbps` : `${f.qualityLabel || f.quality || 'Video'} (${ext})`,
-        ext,
-        mime: String(f.mimeType || '').split(';')[0],
-        quality: f.qualityLabel || (isAudio ? 'audio' : 'video'),
-        bitrate: f.bitrate || 0,
-        filesize: Number(f.contentLength) || 0,
-        url: f.url,
-        hasVideo: isVideo,
-        hasAudio: isAudio || Boolean(f.audioQuality)
-      });
+  if (!formats.length && videoId) {
+    const apiKeyMatch = /"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/.exec(pageRes.body);
+    const itRes = await fetchInnerTubeStreams(videoId, apiKeyMatch?.[1] || '', ctx);
+    if (itRes?.formats?.length) {
+      formats = itRes.formats;
+      if (!details) details = itRes.details;
     }
   }
 
-  // oEmbed metadata enrichment
   let oembed = null;
   if (videoId) {
     const oe = await ctx.fetchJson(`https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`);
@@ -254,11 +287,11 @@ export async function extractYouTube(url, ctx) {
 
   const warnings = [];
   if (!formats.length) {
-    warnings.push('Direct streams cipher-protected; use Companion Server (yt-dlp) or Media Sniffer for full muxed downloads.');
+    warnings.push('Direct streams signature-protected; open Live Sniffer or connect Companion for full muxed streams.');
   }
 
   return buildMediaResult({
-    engine: 'youtube_direct',
+    engine: formats.length ? 'youtube_innertube' : 'youtube_meta',
     platform: url.includes('music.youtube.com') ? 'YouTube Music' : 'YouTube',
     platformKey: 'youtube',
     contentType: url.includes('list=') && !videoId ? 'playlist' : 'video',

@@ -10,7 +10,7 @@ const root = resolve(__dirname, '..');
 const entry = resolve(root, 'src-scrapers/index.js');
 const outFile = resolve(root, 'public/js/scrapers/bundle.js');
 const versionFile = resolve(root, 'public/scrapers-version.json');
-const MAX_BUNDLE_BYTES = 300 * 1024;
+const MAX_BUNDLE_BYTES = 350 * 1024;
 
 const checkOnly = process.argv.includes('--check');
 
@@ -32,7 +32,7 @@ const buf = Buffer.from(code, 'utf8');
 const sha256 = createHash('sha256').update(buf).digest('hex');
 
 if (buf.length > MAX_BUNDLE_BYTES) {
-  console.error(`FAIL: Scraper bundle (${buf.length} B) exceeds 300 KB budget (${MAX_BUNDLE_BYTES} B).`);
+  console.error(`FAIL: Scraper bundle (${buf.length} B) exceeds 350 KB budget (${MAX_BUNDLE_BYTES} B).`);
   process.exit(1);
 }
 

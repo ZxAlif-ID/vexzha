@@ -1,8 +1,8 @@
 {
   "name": "vexzha",
   "private": true,
-  "version": "0.1.0-alpha.1",
-  "description": "Vexzha - Sub-5MB Universal Media Downloader App, 15 Offline Tools Suite, CLI, and Cloak-Waguri Companion Engine",
+  "version": "0.2.0-alpha.1",
+  "description": "Vexzha Monolith — Sub-5MB Android APK & iOS IPA universal media downloader, Origin Lens, Live WebView Sniffer, and 15 on-device studio labs",
   "type": "module",
   "license": "Apache-2.0",
   "workspaces": [
@@ -14,7 +14,9 @@
     "audit:size": "node scripts/check-size-budget.mjs",
     "test": "node --test test/*.test.mjs",
     "cli": "node cli/index.js",
-    "dev:preview": "node scripts/preview-server.mjs"
+    "dev:preview": "node scripts/preview-server.mjs",
+    "dev:lan": "node scripts/preview-server.mjs --lan",
+    "hub": "python companion/vexzha_hub.py"
   },
   "dependencies": {
     "@capacitor-community/media": "^8.0.1",
@@ -25,6 +27,7 @@
     "@capacitor/core": "^7.6.11",
     "@capacitor/filesystem": "^7.1.9",
     "@capacitor/haptics": "^7.0.5",
+    "@capacitor/ios": "^7.6.11",
     "@capacitor/network": "^7.0.4",
     "@capacitor/share": "^7.0.4",
     "@capgo/capacitor-native-biometric": "^7.6.0"

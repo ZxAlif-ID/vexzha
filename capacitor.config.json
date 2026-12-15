@@ -5,6 +5,14 @@
   "server": {
     "androidScheme": "https"
   },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    },
+    "CapacitorCookies": {
+      "enabled": true
+    }
+  },
   "android": {
     "allowMixedContent": true,
     "captureInput": true

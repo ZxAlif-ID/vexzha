@@ -1,4 +1,4 @@
-// Clean-room zero-dependency pure-JS PDF 1.4 Writer (JPEG DCTDecode streams + Fit/A4/Letter layouts)
+// Clean-room zero-dependency pure-JS PDF 1.4 Writer (JPEG DCTDecode + PNG/WebP canvas auto-conversion)
 
 const PAGE_SIZES = {
   a4: [595.28, 841.89],
@@ -21,7 +21,6 @@ export function parseJpegDimensions(bytes) {
     }
     const len = (bytes[i + 2] << 8) | bytes[i + 3];
     if (len < 2 || i + 2 + len > bytes.length) break;
-    // SOF0, SOF1, SOF2
     if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
       const height = (bytes[i + 5] << 8) | bytes[i + 6];
       const width = (bytes[i + 7] << 8) | bytes[i + 8];
@@ -44,6 +43,38 @@ function concatBytes(chunks) {
   return out;
 }
 
+export async function normalizeFrameToJpeg(bytes, quality = 0.92) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && parseJpegDimensions(b)) {
+    return b;
+  }
+  if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') {
+    throw new Error('Cannot convert non-JPEG frame outside browser Canvas context.');
+  }
+  const blob = new Blob([b]);
+  const bmp = await createImageBitmap(blob);
+  const canvas = document.createElement('canvas');
+  canvas.width = bmp.width;
+  canvas.height = bmp.height;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bmp, 0, 0);
+  bmp.close();
+  const outBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+  return new Uint8Array(await outBlob.arrayBuffer());
+}
+
+export async function buildPdfFromImages(images, options = {}) {
+  const normalized = [];
+  for (const img of images) {
+    const raw = img instanceof Uint8Array ? img : (img.bytes instanceof Uint8Array ? img.bytes : new Uint8Array(img.bytes || img));
+    const jpg = await normalizeFrameToJpeg(raw, options.quality ?? 0.92);
+    normalized.push({ bytes: jpg });
+  }
+  return buildPdfFromJpegs(normalized, options);
+}
+
 export function buildPdfFromJpegs(images, options = {}) {
   if (!Array.isArray(images) || !images.length) {
     throw new Error('At least one JPEG image is required to build a PDF.');
@@ -55,11 +86,11 @@ export function buildPdfFromJpegs(images, options = {}) {
   const objects = [];
   const addObj = (chunks) => {
     objects.push(chunks);
-    return objects.length; // 1-based PDF object ID
+    return objects.length;
   };
 
-  const catalogId = addObj([]); // placeholder 1
-  const pagesId = addObj([]);   // placeholder 2
+  const catalogId = addObj([]);
+  const pagesId = addObj([]);
   const pageIds = [];
 
   for (let idx = 0; idx < images.length; idx++) {

@@ -30,9 +30,17 @@ public final class MediaPaths {
         return clean.length() > 96 ? clean.substring(0, 96) : clean;
     }
 
-    public static String sanitizeRelativeSubdir(String subdir) {
-        String clean = sanitizeFilename(subdir == null ? "Vexzha" : subdir.replace('\\', '/'), "Vexzha");
-        return clean.isEmpty() ? "Vexzha" : clean;
+    public static File nextUniqueFile(File dir, String filename) {
+        File candidate = new File(dir, filename);
+        if (!candidate.exists()) return candidate;
+        int dot = filename.lastIndexOf('.');
+        String stem = dot > 0 ? filename.substring(0, dot) : filename;
+        String ext = dot > 0 ? filename.substring(dot) : "";
+        for (int idx = 1; idx < 9999; idx++) {
+            File f = new File(dir, stem + "_" + idx + ext);
+            if (!f.exists()) return f;
+        }
+        return new File(dir, stem + "_" + System.currentTimeMillis() + ext);
     }
 
     public static Uri writeBytesToDownloads(Context ctx, String filename, String mime, byte[] data) throws IOException {
@@ -54,9 +62,13 @@ public final class MediaPaths {
             if (!dir.exists() && !dir.mkdirs()) {
                 throw new IOException("Cannot create download directory");
             }
-            File outFile = new File(dir, safeName);
-            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+            File outFile = nextUniqueFile(dir, safeName);
+            File tmp = new File(dir, "." + outFile.getName() + ".tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 fos.write(data);
+            }
+            if (!tmp.renameTo(outFile)) {
+                throw new IOException("Atomic rename failed");
             }
             MediaScannerConnection.scanFile(ctx, new String[]{outFile.getAbsolutePath()}, new String[]{mime}, null);
             return Uri.fromFile(outFile);
@@ -88,13 +100,17 @@ public final class MediaPaths {
             if (!dir.exists() && !dir.mkdirs()) {
                 throw new IOException("Cannot create download directory");
             }
-            File outFile = new File(dir, safeName);
-            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+            File outFile = nextUniqueFile(dir, safeName);
+            File tmp = new File(dir, "." + outFile.getName() + ".tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 int n;
                 while ((n = in.read(buf)) != -1) {
                     fos.write(buf, 0, n);
                     total += n;
                 }
+            }
+            if (!tmp.renameTo(outFile)) {
+                throw new IOException("Atomic rename failed");
             }
             MediaScannerConnection.scanFile(ctx, new String[]{outFile.getAbsolutePath()}, new String[]{mime}, null);
             return total;

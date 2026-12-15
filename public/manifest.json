@@ -3,7 +3,7 @@
   "short_name": "Vexzha",
   "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#f8fafc",
-  "theme_color": "#2563eb",
-  "description": "Sub-5MB Universal Media Downloader and 15-Tool Offline Suite"
+  "background_color": "#10100F",
+  "theme_color": "#10100F",
+  "description": "Mobile-first universal media downloader, Origin Lens, 15 studio labs, and live WebView sniffer."
 }

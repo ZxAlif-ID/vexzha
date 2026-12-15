@@ -1,333 +1,384 @@
-import { escapeHtml, formatBytes } from '../utils/filename.js';
+import { escapeHtml } from '../utils/filename.js';
 import { getCookiesForUrl, getSettings, isAgeConfirmed } from '../utils/storage.js';
-import { readClipboardText, triggerHaptic } from '../bridge/nativeBridge.js';
+import { readClipboardText, triggerHaptic, writeClipboardText } from '../bridge/nativeBridge.js';
 import { downloadManager } from './downloadManager.js';
 import { iconSvg } from '../utils/icons.js';
-import { t } from '../i18n/index.js';
 
-export function initHomeView(container, openDialog, toast) {
-  let batchMode = false;
-  let audioOnly = false;
+export function initHomeView(container, openSheet, toast, hooks = {}) {
   let lastResult = null;
-  let batchFailures = [];
+  let clipboardCandidate = '';
+  let activeSlide = 0;
 
-  function getApi() {
-    return globalThis.VexzhaScrapers;
-  }
+  const getApi = () => globalThis.VexzhaScrapers;
+  const thumbInput = document.getElementById('vx-thumb-url');
+  const thumbForm = document.getElementById('vx-thumb-intake');
+  const thumbPaste = document.getElementById('vx-thumb-paste');
 
-  function render() {
-    const api = getApi();
-    const platforms = api?.PLATFORM_CATALOG || [];
-
-    container.innerHTML = `
-      <div class="stack-lg">
-        <section class="stack-sm">
-          <div class="split-head">
-            <div class="stack-xs">
-              <h1 tabindex="-1">${escapeHtml(t('heroTitle'))}</h1>
-              <p class="lead">${escapeHtml(t('heroSub'))}</p>
-            </div>
-            <button type="button" class="key key--sm" id="btn-view-sites">${platforms.length}+ platforms</button>
-          </div>
-
-          <article class="cut cut-pad stack-md">
-            <div class="intake-controls">
-              <div class="tray" role="group" aria-label="Input mode">
-                <button type="button" class="tray-btn" id="mode-single" aria-pressed="${!batchMode}">Single URL</button>
-                <button type="button" class="tray-btn" id="mode-batch" aria-pressed="${batchMode}">${escapeHtml(t('batchMode'))}</button>
-              </div>
-              <label class="switch">
-                <input class="switch-input visually-hidden" type="checkbox" id="chk-audio-only" ${audioOnly ? 'checked' : ''}>
-                <span class="switch-track"><span class="switch-thumb"></span></span>
-                <span class="field-label">${escapeHtml(t('audioOnly'))}</span>
-              </label>
-            </div>
-
-            <form class="intake-form" id="home-extract-form" novalidate>
-              ${batchMode ? `
-                <div class="field">
-                  <label class="field-label" for="batch-urls">Paste multiple URLs (one per line)</label>
-                  <textarea class="textarea mono" id="batch-urls" placeholder="https://youtube.com/post/...\nhttps://www.tiktok.com/@...\nhttps://www.instagram.com/p/..."></textarea>
-                </div>
-              ` : `
-                <div class="intake-bar">
-                  <input class="input mono" id="single-url" type="url" placeholder="https://youtube.com/post/... or any media URL" aria-label="Media URL" required>
-                  <div class="cluster">
-                    <button type="button" class="key" id="btn-paste">${iconSvg('paste', 16)}<span>${escapeHtml(t('paste'))}</span></button>
-                    <button type="submit" class="key key--primary" id="btn-analyze">${iconSvg('search', 16)}<span>${escapeHtml(t('analyze'))}</span></button>
-                  </div>
-                </div>
-              `}
-              ${batchMode ? `
-                <div class="cluster">
-                  <button type="submit" class="key key--primary" id="btn-batch-run">Analyze &amp; queue all</button>
-                  <button type="button" class="key" id="btn-retry-failed" ${batchFailures.length ? '' : 'disabled'}>Retry failed (${batchFailures.length})</button>
-                </div>
-              ` : ''}
-            </form>
-
-            <div class="chip-row" aria-label="Quick sample URLs">
-              <button type="button" class="chip" data-quick="https://youtube.com/post/Ugkxyb27dsQHceMnhcfUR8x9BlaibyDIPZB4">YouTube Community Post</button>
-              <button type="button" class="chip" data-quick="https://www.tiktok.com/@creator/photo/7390000000000000001">TikTok Slideshow</button>
-              <button type="button" class="chip" data-quick="https://www.pinterest.com/pin/123456789/">Pinterest HD</button>
-              <button type="button" class="chip" data-quick="https://t.me/s/durov">Telegram Channel</button>
-            </div>
-          </article>
-        </section>
-
-        <section id="extract-result-slot"></section>
-      </div>
-    `;
-
-    container.querySelector('#mode-single').addEventListener('click', () => { batchMode = false; render(); });
-    container.querySelector('#mode-batch').addEventListener('click', () => { batchMode = true; render(); });
-    container.querySelector('#chk-audio-only').addEventListener('change', (e) => { audioOnly = e.target.checked; });
-
-    container.querySelector('#btn-view-sites').addEventListener('click', () => {
-      openDialog(`Supported Platforms (${platforms.length} direct + generic)`, (body) => {
-        const allowAdult = getSettings().showAdult && isAgeConfirmed();
-        const visible = platforms.filter((p) => !p.adult || allowAdult);
-        body.innerHTML = `
-          <div class="stack-sm">
-            <p class="muted">Plus generic HTML5/HLS/OpenGraph extractor, Cloak-Waguri WAF bypass, and Companion yt-dlp/gallery-dl (1,800+ sites).</p>
-            <div class="row-list">
-              ${visible.map((p) => `<div class="row-item"><strong>${escapeHtml(p.name)}</strong><span class="muted">${escapeHtml(p.features)}</span></div>`).join('')}
-            </div>
-          </div>
-        `;
-      });
-    });
-
-    container.querySelectorAll('[data-quick]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (batchMode) {
-          const ta = container.querySelector('#batch-urls');
-          ta.value = (ta.value ? ta.value + '\n' : '') + btn.dataset.quick;
-        } else {
-          container.querySelector('#single-url').value = btn.dataset.quick;
-        }
-      });
-    });
-
-    const pasteBtn = container.querySelector('#btn-paste');
-    if (pasteBtn) {
-      pasteBtn.addEventListener('click', async () => {
-        const clip = await readClipboardText();
-        if (clip) {
-          container.querySelector('#single-url').value = clip.trim();
-          toast('Pasted link from clipboard.');
-        } else {
-          toast('Clipboard empty or permission denied.', 'error');
-        }
-      });
-    }
-
-    container.querySelector('#home-extract-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (batchMode) {
-        await runBatch();
-      } else {
-        const url = container.querySelector('#single-url').value.trim();
-        await runSingle(url);
-      }
-    });
-
-    const retryBtn = container.querySelector('#btn-retry-failed');
-    if (retryBtn) {
-      retryBtn.addEventListener('click', async () => {
-        const ta = container.querySelector('#batch-urls');
-        ta.value = batchFailures.join('\n');
-        await runBatch();
-      });
-    }
-
-    if (lastResult) renderResult(lastResult);
-  }
-
-  async function runSingle(url) {
-    const api = getApi();
-    const slot = container.querySelector('#extract-result-slot');
+  async function peekClipboard() {
     const settings = getSettings();
-    const btn = container.querySelector('#btn-analyze');
-    if (!url) return toast('Enter a valid URL.', 'error');
+    if (!settings.autoClipboard) return;
+    const text = (await readClipboardText()).trim();
+    if (text && /^https?:\/\//i.test(text) && text !== thumbInput?.value?.trim()) {
+      clipboardCandidate = text;
+      render();
+    }
+  }
 
-    btn?.setAttribute('aria-busy', 'true');
-    slot.innerHTML = '<div class="cut cut-pad muted">Resolving media and formats...</div>';
+  async function runExtract(rawUrl) {
+    const input = String(rawUrl || thumbInput?.value || '').trim();
+    if (!input) {
+      thumbInput?.setAttribute('aria-invalid', 'true');
+      return toast('Paste a media URL or share link first.', 'error');
+    }
+    thumbInput?.removeAttribute('aria-invalid');
+    const api = getApi();
+    if (!api) return toast('Extractor bundle not loaded.', 'error');
+
+    triggerHaptic('light');
+    render(true, input);
+    const settings = getSettings();
+    const allowAdult = settings.showAdult && isAgeConfirmed();
 
     try {
-      const res = await api.extract(url, {
-        allowAdult: settings.showAdult && isAgeConfirmed(),
-        waguriEnabled: settings.waguriEnabled,
-        waguriUrl: settings.waguriUrl,
-        companionUrl: settings.companionUrl,
-        cookies: getCookiesForUrl(url)
+      const res = await api.extract(input, {
+        allowAdult,
+        waguriEnabled: Boolean(settings.waguriEnabled && settings.waguriUrl),
+        waguriUrl: settings.waguriUrl || '',
+        companionUrl: settings.companionUrl || '',
+        cookies: getCookiesForUrl(input)
       });
       lastResult = res;
-      renderResult(res);
-      await triggerHaptic('light');
+      activeSlide = 0;
+      render(false);
+      if (!res.ok) toast(res.error || 'Extraction failed.', 'error');
     } catch (err) {
-      slot.innerHTML = `<div class="cut cut-pad field-error">${escapeHtml(err.message)}</div>`;
-    } finally {
-      btn?.removeAttribute('aria-busy');
+      lastResult = { ok: false, error: err?.message || 'Unexpected extractor error', sourceUrl: input, platform: 'Web' };
+      render(false);
+      toast(lastResult.error, 'error');
     }
   }
 
-  async function runBatch() {
-    const api = getApi();
-    const settings = getSettings();
-    const lines = container.querySelector('#batch-urls').value
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (!lines.length) return toast('Paste at least one URL.', 'error');
-
-    const slot = container.querySelector('#extract-result-slot');
-    slot.innerHTML = `<div class="cut cut-pad">Analyzing ${lines.length} links...</div>`;
-    batchFailures = [];
-    let queued = 0;
-
-    for (const url of lines) {
-      try {
-        const res = await api.extract(url, {
-          allowAdult: settings.showAdult && isAgeConfirmed(),
-          waguriEnabled: settings.waguriEnabled,
-          waguriUrl: settings.waguriUrl,
-          companionUrl: settings.companionUrl,
-          cookies: getCookiesForUrl(url)
-        });
-        if (res.ok && res.formats?.length) {
-          const picked = audioOnly
-            ? (res.formats.find((f) => f.hasAudio && !f.hasVideo) || res.formats[0])
-            : res.formats[0];
-          downloadManager.enqueue(res, picked);
-          queued++;
-        } else {
-          batchFailures.push(url);
+  function openBatchSheet() {
+    openSheet('Batch Multi-URL Queue', (body) => {
+      body.innerHTML = `
+        <div class="stack-md">
+          <div>
+            <label class="field-label" for="batch-urls">One link or cloud share per line</label>
+            <textarea class="field-area mono" id="batch-urls" placeholder="https://youtube.com/post/...\nhttps://bsky.app/profile/...\nhttps://www.tiktok.com/@..."></textarea>
+          </div>
+          <button type="button" class="btn btn--primary" id="batch-scan">Scan Links</button>
+          <div id="batch-preview" class="stack-sm"></div>
+        </div>
+      `;
+      body.querySelector('#batch-scan').addEventListener('click', async () => {
+        const lines = body.querySelector('#batch-urls').value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 20);
+        if (!lines.length) return toast('Add at least one URL.', 'error');
+        const listEl = body.querySelector('#batch-preview');
+        listEl.innerHTML = '<div class="tiny">Scanning links...</div>';
+        const settings = getSettings();
+        const allowAdult = settings.showAdult && isAgeConfirmed();
+        const results = [];
+        for (const u of lines) {
+          const r = await getApi().extract(u, {
+            allowAdult,
+            waguriEnabled: Boolean(settings.waguriEnabled && settings.waguriUrl),
+            waguriUrl: settings.waguriUrl,
+            companionUrl: settings.companionUrl,
+            cookies: getCookiesForUrl(u)
+          });
+          results.push(r);
         }
-      } catch {
-        batchFailures.push(url);
-      }
-    }
-
-    toast(`Queued ${queued} download(s). Failed: ${batchFailures.length}.`, batchFailures.length ? 'error' : 'success');
-    render();
+        listEl.innerHTML = `
+          <div class="hairline-list">
+            ${results.map((r, i) => `
+              <label class="hairline-row">
+                <span class="cluster" style="min-inline-size:0;flex:1 1 auto;">
+                  <input type="checkbox" class="batch-cb" data-idx="${i}" ${r.ok && r.formats?.length ? 'checked' : 'disabled'}>
+                  <span class="stack-xs" style="min-inline-size:0;">
+                    <strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(r.title || r.sourceUrl)}</strong>
+                    <span class="tiny">${escapeHtml(r.platform)} ${r.ok ? 'Ready' : escapeHtml(r.error || 'Failed')}</span>
+                  </span>
+                </span>
+              </label>
+            `).join('')}
+          </div>
+          <button type="button" class="btn btn--primary" id="batch-start">Queue Selected</button>
+        `;
+        listEl.querySelector('#batch-start').addEventListener('click', () => {
+          let q = 0;
+          listEl.querySelectorAll('.batch-cb:checked').forEach((cb) => {
+            const r = results[Number(cb.dataset.idx)];
+            if (r?.formats?.[0]) {
+              downloadManager.enqueue(r, r.formats[0]);
+              q++;
+            }
+          });
+          toast(`Queued ${q} downloads.`);
+        });
+      });
+    });
   }
 
-  function renderResult(res) {
-    const slot = container.querySelector('#extract-result-slot');
-    if (!res) return;
-    if (!res.ok) {
-      slot.innerHTML = `
-        <article class="cut cut-pad stack-sm">
-          <strong class="field-error">Extraction blocked (${escapeHtml(res.platform)})</strong>
-          <p class="muted">${escapeHtml(res.error)}</p>
-        </article>
+  function render(loading = false, pendingUrl = '') {
+    if (loading) {
+      container.innerHTML = `
+        <div class="home-hero">
+          <div class="pill">Extracting on-device</div>
+          <h1 class="hero-display">Resolving media</h1>
+          <p class="section-sub mono" style="max-inline-size:100%;word-break:break-all;">${escapeHtml(pendingUrl)}</p>
+        </div>
       `;
       return;
     }
 
-    const images = (res.items || []).filter((i) => i.type === 'image');
-    const formats = audioOnly
-      ? res.formats.filter((f) => f.hasAudio && !f.hasVideo).concat(res.formats.filter((f) => f.hasVideo))
-      : res.formats;
-
-    slot.innerHTML = `
-      <article class="cut cut-pad stack-md">
-        <div class="row-item">
-          <div class="stack-xs">
-            <strong>${escapeHtml(res.platform)}</strong>
-            <span class="muted">${escapeHtml(res.authorHandle || res.author || res.engine)}</span>
-          </div>
-          <span class="status-inline status-inline--accent">${escapeHtml(res.contentType)}</span>
-        </div>
-
-        <div class="result-grid ${res.thumbnail ? 'result-grid--media' : ''}">
-          ${res.thumbnail ? `<div class="thumb-frame"><img src="${escapeHtml(res.thumbnail)}" alt="Media preview"></div>` : ''}
-          <div class="stack-sm">
-            <label class="field">
-              <span class="field-label">Filename title</span>
-              <input class="input" id="res-title-edit" value="${escapeHtml(res.title)}">
-            </label>
-            ${res.caption ? `<p class="prose muted">${escapeHtml(res.caption.slice(0, 320))}</p>` : ''}
-            ${res.warnings?.length ? `<p class="field-hint">${escapeHtml(res.warnings.join(' '))}</p>` : ''}
-          </div>
-        </div>
-
-        ${res.poll ? `
-          <div class="poll-list">
-            <strong>Poll (${escapeHtml(res.poll.totalVotes || 'votes')})</strong>
-            ${res.poll.choices.map((c) => `
-              <div class="poll-option">
-                <div class="poll-option-head"><span>${escapeHtml(c.text)}</span><span class="num">${escapeHtml(c.votes)}</span></div>
+    if (!lastResult) {
+      container.innerHTML = `
+        <div class="stack-lg">
+          ${clipboardCandidate ? `
+            <div class="clipboard-peek">
+              <div class="stack-xs" style="min-inline-size:0;flex:1 1 auto;">
+                <span class="tiny">Clipboard detected</span>
+                <span class="mono" style="font-size:0.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(clipboardCandidate)}</span>
               </div>
-            `).join('')}
-          </div>
-        ` : ''}
-
-        ${images.length > 1 ? `
-          <div class="stack-sm">
-            <div class="row-item">
-              <strong>Carousel (${images.length} images)</strong>
-              <button type="button" class="key key--sm" id="btn-export-pdf">${iconSvg('pdf', 15)}<span>Export all to PDF</span></button>
+              <button type="button" class="btn btn--sm btn--primary" id="btn-clip-go">Extract</button>
             </div>
-            <div class="carousel-grid">
-              ${images.slice(0, 12).map((img) => `<div class="carousel-tile"><img src="${escapeHtml(img.thumbnail || img.url)}" alt="${escapeHtml(img.title || 'Carousel frame')}"></div>`).join('')}
+          ` : ''}
+
+          <div class="home-hero">
+            <h1 class="hero-display">Drop any link.</h1>
+            <p class="section-sub">62+ platforms on-device, zero ads, instant tools.</p>
+            <div class="cluster" style="justify-content:center;">
+              <button type="button" class="btn btn--sm" id="home-sc-lens">${iconSvg('lens', 15)} Origin Lens</button>
+              <button type="button" class="btn btn--sm" id="home-sc-sniffer">${iconSvg('sniffer', 15)} Live Sniffer</button>
+              <button type="button" class="btn btn--sm" id="home-sc-batch">${iconSvg('layers', 15)} Batch Queue</button>
             </div>
           </div>
-        ` : ''}
-
-        <div class="stack-xs">
-          <strong>Available streams (${formats.length})</strong>
-          <table class="format-table">
-            <thead>
-              <tr><th>Format</th><th>Quality</th><th>Size</th><th>Action</th></tr>
-            </thead>
-            <tbody>
-              ${formats.map((f, idx) => `
-                <tr>
-                  <td>${escapeHtml(f.label)}</td>
-                  <td class="mono">${escapeHtml(f.ext.toUpperCase())}</td>
-                  <td class="num">${f.filesize ? formatBytes(f.filesize) : 'Stream'}</td>
-                  <td><button type="button" class="key key--sm ${idx === 0 ? 'key--primary' : ''}" data-dl-idx="${idx}">${iconSvg('download', 14)}<span>Download</span></button></td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
         </div>
-      </article>
+      `;
+      container.querySelector('#btn-clip-go')?.addEventListener('click', () => {
+        if (thumbInput) thumbInput.value = clipboardCandidate;
+        const target = clipboardCandidate;
+        clipboardCandidate = '';
+        runExtract(target);
+      });
+      container.querySelector('#home-sc-lens')?.addEventListener('click', () => hooks.onOpenTool?.('origin-lens'));
+      container.querySelector('#home-sc-sniffer')?.addEventListener('click', () => hooks.onOpenTool?.('media-sniffer'));
+      container.querySelector('#home-sc-batch')?.addEventListener('click', openBatchSheet);
+      return;
+    }
+
+    if (!lastResult.ok) {
+      container.innerHTML = `
+        <div class="stage-card">
+          <div class="stage-meta">
+            <div class="row-between">
+              <span class="pill pill--err">${escapeHtml(lastResult.platform || 'Extraction Blocked')}</span>
+              <button type="button" class="btn btn--sm" id="stage-reset">Clear</button>
+            </div>
+            <h2 class="stage-title">${escapeHtml(lastResult.error || 'Could not extract directly')}</h2>
+            <p class="tiny mono" style="word-break:break-all;">${escapeHtml(lastResult.sourceUrl || '')}</p>
+            <div class="cluster">
+              <button type="button" class="btn btn--primary" id="stage-open-sniffer">${iconSvg('sniffer', 16)} Open Live Sniffer</button>
+              <button type="button" class="btn" id="stage-open-batch">Batch</button>
+            </div>
+          </div>
+        </div>
+      `;
+      container.querySelector('#stage-reset').addEventListener('click', () => { lastResult = null; render(); });
+      container.querySelector('#stage-open-sniffer').addEventListener('click', () => hooks.onOpenTool?.('media-sniffer', lastResult.sourceUrl));
+      container.querySelector('#stage-open-batch').addEventListener('click', openBatchSheet);
+      return;
+    }
+
+    const r = lastResult;
+    const imgs = (r.items || []).filter((i) => i.type === 'image' && i.url);
+    const activePreviewUrl = imgs[activeSlide]?.url || r.thumbnail || '';
+    const hasVideoPreview = r.formats?.[0]?.hasVideo && r.formats?.[0]?.url && !imgs.length;
+
+    container.innerHTML = `
+      <div class="stack-md">
+        <div class="stage-card">
+          <div class="stage-preview">
+            ${hasVideoPreview
+              ? `<video controls playsinline preload="metadata" poster="${escapeHtml(r.thumbnail || '')}" src="${escapeHtml(r.formats[0].url)}"></video>`
+              : activePreviewUrl
+                ? `<img src="${escapeHtml(activePreviewUrl)}" alt="${escapeHtml(r.title)}">`
+                : `<div style="display:flex;align-items:center;justify-content:center;block-size:100%;" class="tiny">No visual preview</div>`
+            }
+            <div class="stage-badge-row">
+              <span class="stage-badge">${escapeHtml(r.platform)}</span>
+              ${imgs.length > 1 ? `<span class="stage-badge mono">${activeSlide + 1} / ${imgs.length}</span>` : ''}
+            </div>
+          </div>
+
+          <div class="stage-meta">
+            <div class="row-between" style="align-items:flex-start;">
+              <div class="stack-xs" style="min-inline-size:0;flex:1 1 auto;">
+                <h2 class="stage-title" id="stage-title-text">${escapeHtml(r.title)}</h2>
+                <span class="tiny">${escapeHtml(r.authorHandle || r.author || r.engine)}</span>
+              </div>
+              <div class="cluster" style="flex-shrink:0;">
+                <button type="button" class="btn btn--square" id="btn-rename-stage" aria-label="Rename title">${iconSvg('edit', 16)}</button>
+                <button type="button" class="btn btn--square" id="btn-copy-caption" aria-label="Copy caption">${iconSvg('copy', 16)}</button>
+                <button type="button" class="btn btn--square" id="btn-stage-lens" aria-label="Find original source">${iconSvg('lens', 16)}</button>
+              </div>
+            </div>
+
+            ${imgs.length > 1 ? `
+              <div class="carousel-strip">
+                ${imgs.map((it, idx) => `
+                  <button type="button" class="carousel-thumb" data-slide="${idx}" aria-pressed="${idx === activeSlide}" aria-label="Preview image ${idx + 1}">
+                    <img src="${escapeHtml(it.thumbnail || it.url)}" alt="${escapeHtml(it.title || '')}">
+                  </button>
+                `).join('')}
+              </div>
+            ` : ''}
+
+            ${r.poll?.choices?.length ? `
+              <div class="stack-xs">
+                <span class="group-label">Poll (${escapeHtml(r.poll.totalVotes || 'votes')})</span>
+                ${r.poll.choices.map((c) => `
+                  <div class="poll-bar row-between">
+                    <span>${escapeHtml(c.text)}</span>
+                    <span class="mono tiny">${escapeHtml(c.votes || '')}</span>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+          </div>
+        </div>
+
+        <div class="hairline-list">
+          ${imgs.length > 1 ? `
+            <div class="hairline-row">
+              <div class="stack-xs">
+                <strong>Original Images (${imgs.length})</strong>
+                <span class="tiny">Save every item in full resolution</span>
+              </div>
+              <button type="button" class="btn btn--sm btn--primary" id="btn-save-all">Save All</button>
+            </div>
+            <div class="hairline-row">
+              <div class="stack-xs">
+                <strong>Multi-Page Document</strong>
+                <span class="tiny">Combine PNG/JPG/WebP into one PDF</span>
+              </div>
+              <button type="button" class="btn btn--sm" id="btn-build-pdf">Build PDF</button>
+            </div>
+          ` : ''}
+
+          ${(r.formats || []).slice(0, 8).map((f, idx) => `
+            <div class="hairline-row">
+              <div class="stack-xs" style="min-inline-size:0;">
+                <strong>${escapeHtml(f.label)}</strong>
+                <span class="tiny mono">${escapeHtml((f.ext || '').toUpperCase())}${f.quality ? ` · ${escapeHtml(f.quality)}` : ''}</span>
+              </div>
+              <button type="button" class="btn btn--sm ${idx === 0 && imgs.length <= 1 ? 'btn--primary' : ''}" data-dl="${idx}">Save</button>
+            </div>
+          `).join('')}
+
+          <div class="hairline-row">
+            <span class="tiny">Want clean slate or multi-URL batch?</span>
+            <div class="cluster">
+              <button type="button" class="btn btn--sm" id="btn-stage-batch">Batch</button>
+              <button type="button" class="btn btn--sm" id="btn-stage-clear">Clear</button>
+            </div>
+          </div>
+        </div>
+      </div>
     `;
 
-    slot.querySelectorAll('[data-dl-idx]').forEach((btn) => {
+    container.querySelectorAll('[data-slide]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const fmt = formats[Number(btn.dataset.dlIdx)];
-        const customTitle = slot.querySelector('#res-title-edit').value.trim() || res.title;
-        downloadManager.enqueue({ ...res, title: customTitle }, fmt);
-        toast(`Queued: ${fmt.label}`, 'success');
+        activeSlide = Number(btn.dataset.slide);
+        render();
       });
     });
 
-    const pdfBtn = slot.querySelector('#btn-export-pdf');
-    if (pdfBtn) {
-      pdfBtn.addEventListener('click', async () => {
-        try {
-          const customTitle = slot.querySelector('#res-title-edit').value.trim() || res.title;
-          const out = await downloadManager.exportCarouselPdf({ ...res, title: customTitle }, 'fit');
-          toast(`Exported ${out.pages}-page PDF (${formatBytes(out.bytes)})`, 'success');
-        } catch (err) {
-          toast(err.message, 'error');
+    container.querySelector('#btn-rename-stage').addEventListener('click', () => {
+      openSheet('Edit Filename Title', (body) => {
+        body.innerHTML = `
+          <div class="stack-md">
+            <input class="field-input" id="edit-title-inp" type="text" value="${escapeHtml(r.title)}">
+            <button type="button" class="btn btn--primary" id="edit-title-save">Apply Title</button>
+          </div>
+        `;
+        body.querySelector('#edit-title-save').addEventListener('click', () => {
+          const val = body.querySelector('#edit-title-inp').value.trim();
+          if (val) {
+            lastResult.title = val;
+            toast('Title updated for filename & PDF export.');
+            render();
+          }
+        });
+      });
+    });
+
+    container.querySelector('#btn-copy-caption').addEventListener('click', async () => {
+      const ok = await writeClipboardText(r.caption || r.title);
+      toast(ok ? 'Caption copied.' : 'Clipboard copy unavailable.', ok ? 'ok' : 'error');
+    });
+
+    container.querySelector('#btn-stage-lens').addEventListener('click', () => {
+      hooks.onOpenTool?.('origin-lens', activePreviewUrl || r.sourceUrl);
+    });
+
+    container.querySelector('#btn-save-all')?.addEventListener('click', () => {
+      imgs.forEach((it, idx) => {
+        downloadManager.enqueue({ ...r, title: `${r.title}_${idx + 1}` }, {
+          label: `Image ${idx + 1}`,
+          ext: it.ext || 'png',
+          quality: 'Original',
+          url: it.url,
+          headers: r.headers || {},
+          hasVideo: false,
+          hasAudio: false
+        });
+      });
+      toast(`Queued ${imgs.length} images.`);
+    });
+
+    container.querySelector('#btn-build-pdf')?.addEventListener('click', async () => {
+      try {
+        toast('Building multi-page PDF...');
+        const out = await downloadManager.exportCarouselPdf(r, 'fit');
+        toast(`Saved ${out.filename} (${out.pages} pages).`);
+      } catch (err) {
+        toast(err.message || 'PDF export failed.', 'error');
+      }
+    });
+
+    container.querySelectorAll('[data-dl]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const fmt = r.formats[Number(btn.dataset.dl)];
+        if (fmt) {
+          downloadManager.enqueue(r, fmt);
+          toast(`Queued ${fmt.label}`);
         }
       });
-    }
+    });
+
+    container.querySelector('#btn-stage-batch')?.addEventListener('click', openBatchSheet);
+    container.querySelector('#btn-stage-clear')?.addEventListener('click', () => { lastResult = null; render(); });
   }
 
+  thumbForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    runExtract();
+  });
+
+  thumbPaste?.addEventListener('click', async () => {
+    const clip = (await readClipboardText()).trim();
+    if (!clip) return toast('Clipboard is empty.', 'error');
+    if (thumbInput) thumbInput.value = clip;
+    runExtract(clip);
+  });
+
   render();
+  peekClipboard();
+
   return {
-    extractUrl: (u) => {
-      batchMode = false;
-      render();
-      const input = container.querySelector('#single-url');
-      if (input) input.value = u;
-      return runSingle(u);
-    }
+    extractUrl: runExtract,
+    peekClipboard,
+    openBatch: openBatchSheet
   };
 }

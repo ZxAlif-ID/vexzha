@@ -1,56 +1,89 @@
 import { escapeHtml } from './utils/filename.js';
-import { getCookiesForUrl, getSettings, isAgeConfirmed } from './utils/storage.js';
-import { downloadManager } from './modules/downloadManager.js';
+import { nativeDownloadUrl } from './bridge/nativeBridge.js';
+import { addGalleryItem, addHistoryEntry, getCookiesForUrl, getSettings, isAgeConfirmed } from './utils/storage.js';
 
-const params = new URLSearchParams(location.search);
-const sharedUrl = params.get('url') || '';
-const statusEl = document.getElementById('share-status');
-const actionsEl = document.getElementById('share-actions');
+const titleEl = document.getElementById('sh-title');
+const urlEl = document.getElementById('sh-url');
+const formatsEl = document.getElementById('sh-formats');
+const renameEl = document.getElementById('sh-rename');
+const goBtn = document.getElementById('sh-go');
+const closeBtn = document.getElementById('sh-close');
 
-async function runShare() {
+let extracted = null;
+let selectedIdx = 0;
+
+closeBtn.addEventListener('click', () => {
+  globalThis.VexzhaShare?.closeShare?.();
+});
+
+async function initShare() {
+  const params = new URLSearchParams(window.location.search);
+  const sharedUrl = params.get('url') || globalThis.VexzhaShare?.getSharedUrl?.() || '';
   if (!sharedUrl) {
-    statusEl.textContent = 'No shared URL received.';
+    urlEl.textContent = 'No URL received.';
     return;
   }
-  statusEl.textContent = `Resolving ${sharedUrl}...`;
+  urlEl.textContent = sharedUrl;
+  const api = globalThis.VexzhaScrapers;
+  if (!api) return;
+
   const settings = getSettings();
-  const res = await globalThis.VexzhaScrapers.extract(sharedUrl, {
+  extracted = await api.extract(sharedUrl, {
     allowAdult: settings.showAdult && isAgeConfirmed(),
-    waguriEnabled: settings.waguriEnabled,
+    waguriEnabled: Boolean(settings.waguriEnabled && settings.waguriUrl),
     waguriUrl: settings.waguriUrl,
     companionUrl: settings.companionUrl,
     cookies: getCookiesForUrl(sharedUrl)
   });
 
-  if (!res.ok) {
-    statusEl.textContent = res.error || 'Could not resolve shared URL.';
+  if (!extracted?.ok || !extracted.formats?.length) {
+    titleEl.textContent = extracted?.error || 'Could not extract directly';
+    formatsEl.innerHTML = `<div class="hairline-row tiny">${escapeHtml(extracted?.platform || 'Web')} · Open main app & use Live Sniffer.</div>`;
     return;
   }
 
-  statusEl.innerHTML = `<strong>${escapeHtml(res.title)}</strong><div class="muted">${escapeHtml(res.platform)}</div>`;
-  const best = res.formats[0];
-  const audio = res.formats.find((f) => f.hasAudio && !f.hasVideo);
-  const imgs = (res.items || []).filter((i) => i.type === 'image');
+  titleEl.textContent = `${extracted.platform} Ready`;
+  renameEl.value = `${extracted.title || 'vexzha_media'}.${extracted.formats[0].ext || 'mp4'}`;
+  formatsEl.innerHTML = extracted.formats.slice(0, 4).map((f, idx) => `
+    <label class="hairline-row">
+      <span class="cluster">
+        <input type="radio" name="shfmt" value="${idx}" ${idx === 0 ? 'checked' : ''}>
+        <span class="stack-xs">
+          <strong>${escapeHtml(f.label)}</strong>
+          <span class="tiny mono">${escapeHtml((f.ext || '').toUpperCase())}${f.quality ? ` · ${escapeHtml(f.quality)}` : ''}</span>
+        </span>
+      </span>
+    </label>
+  `).join('');
 
-  actionsEl.innerHTML = `
-    ${best ? `<button type="button" class="key key--primary" id="sh-best">Save ${escapeHtml(best.label)}</button>` : ''}
-    ${audio ? `<button type="button" class="key" id="sh-audio">Audio (${escapeHtml(audio.ext)})</button>` : ''}
-    ${imgs.length > 1 ? `<button type="button" class="key" id="sh-pdf">Export PDF (${imgs.length})</button>` : ''}
-    <a class="key" href="./index.html?url=${encodeURIComponent(sharedUrl)}">Open full app</a>
-  `;
-
-  actionsEl.querySelector('#sh-best')?.addEventListener('click', () => {
-    downloadManager.enqueue(res, best);
-    statusEl.textContent = 'Queued best stream download.';
-  });
-  actionsEl.querySelector('#sh-audio')?.addEventListener('click', () => {
-    downloadManager.enqueue(res, audio);
-    statusEl.textContent = 'Queued audio download.';
-  });
-  actionsEl.querySelector('#sh-pdf')?.addEventListener('click', async () => {
-    const out = await downloadManager.exportCarouselPdf(res, 'fit');
-    statusEl.textContent = `Saved ${out.filename}`;
+  formatsEl.querySelectorAll('input[name="shfmt"]').forEach((r) => {
+    r.addEventListener('change', () => {
+      selectedIdx = Number(r.value);
+      const ext = extracted.formats[selectedIdx]?.ext || 'mp4';
+      const stem = renameEl.value.replace(/\.[^.]+$/, '') || 'vexzha_media';
+      renameEl.value = `${stem}.${ext}`;
+    });
   });
 }
 
-runShare();
+goBtn.addEventListener('click', async () => {
+  const fmt = extracted?.formats?.[selectedIdx];
+  if (!fmt?.url) return;
+  const filename = renameEl.value.trim() || `vexzha_${Date.now()}.${fmt.ext || 'mp4'}`;
+  const settings = getSettings();
+  await nativeDownloadUrl(fmt.url, filename, fmt.headers || extracted.headers || {}, settings.storageFolder);
+  const entry = {
+    title: extracted.title || filename,
+    url: extracted.sourceUrl,
+    platform: extracted.platform,
+    filename,
+    category: fmt.hasVideo ? 'video' : (fmt.hasAudio ? 'audio' : 'image'),
+    isAdult: Boolean(extracted.isAdult),
+    status: 'done'
+  };
+  addHistoryEntry(entry);
+  addGalleryItem({ ...entry, url: fmt.url });
+  globalThis.VexzhaShare?.closeShare?.();
+});
+
+initShare();
