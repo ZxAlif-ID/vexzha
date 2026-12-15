@@ -38,12 +38,14 @@ async def _asgi_request(app, method: str, path: str, query_string: str = "", hea
         "server": ("127.0.0.1", 9090),
     }
     sent = False
+    done = asyncio.Event()
 
     async def receive():
         nonlocal sent
         if not sent:
             sent = True
             return {"type": "http.request", "body": b"", "more_body": False}
+        await done.wait()
         return {"type": "http.disconnect"}
 
     status_code = 500
@@ -57,8 +59,11 @@ async def _asgi_request(app, method: str, path: str, query_string: str = "", hea
             resp_headers = [(k.decode("latin-1").lower(), v.decode("latin-1")) for k, v in message.get("headers", [])]
         elif message["type"] == "http.response.body":
             chunks.append(message.get("body", b""))
+            if not message.get("more_body", False):
+                done.set()
 
     await app(scope, receive, send)
+    done.set()
     return status_code, resp_headers, b"".join(chunks)
 
 
