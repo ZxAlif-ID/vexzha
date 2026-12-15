@@ -232,7 +232,7 @@ export async function processUrl(url, opts) {
 }
 
 function printHelp() {
-  console.log(`Vexzha CLI v0.2.0-alpha.1
+  console.log(`Vexzha CLI v0.2.0-alpha.2
 
 Usage:
   vexzha <URL> [options]

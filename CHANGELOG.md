@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0-alpha.2] - 2026-12-16
+
+### Added
+
+- **Native WebView Image Proxy & Multipart Upload Bridges:** Implemented `fetchImageDataUrl(url, referer)` (8 MB cap, browser UA + Referer/Origin) and `httpMultipartUpload(...)` in Android `VexzhaNativePlugin` (OkHttp) and iOS `AppDelegate` (`URLSession`) to bypass WebView CORS/hotlink restrictions.
+- **Origin Lens Real Visual Search:** Implemented `uploadEphemeralImage()` across Litterbox (`1h`), `tmpfiles.org` (`/dl/`), and `uguu.se`, plus real IQDB HTML match parsing, native `trace.moe` multipart upload, Booru MD5 preview thumbnails, and direct search links (`Google Lens`, `Yandex`, `Bing`, `SauceNAO`, `Ascii2D`, `IQDB`, `TinEye`).
+- **Android 15 Edge-to-Edge WindowInsets Injection:** `MainActivity` now injects `--safe-top`, `--safe-bottom`, `--safe-left`, and `--safe-right` CSS custom properties and enables `MIXED_CONTENT_COMPATIBILITY_MODE` on the Capacitor WebView.
+
+### Changed
+
+- **Universal Android APK Only:** Removed ABI splits in `android/app/build.gradle` and updated CI/Release workflows so Android produces a single `vexzha-v<version>-universal.apk` under the 5.00 MB ceiling (`versionCode 3`).
+
+### Fixed
+
+- Fixed `ShareActivity.java` serving `share.html` via asset interception + native `ShareNative` bridge instead of hitting `ERR_CONNECTION_REFUSED`, and fixed Edge-to-Edge system bar overlap in `VexzhaSnifferActivity.java`.
+- Fixed `VexzhaNativePlugin.httpRequest` respecting caller `Content-Type` headers and `VexzhaMediaPlugin` handling `base64` / `content://` inputs cleanly.
+- Fixed TikTok `@handle` profile SSR parsing (`webapp.user-detail`) and YouTube `lh3.googleusercontent.com` `=s0` full-res thumbnail normalization.
+
 ## [0.2.0-alpha.1] - 2026-12-15
 
 ### Added

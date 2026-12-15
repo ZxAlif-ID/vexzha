@@ -6,7 +6,7 @@ import { initLibraryView } from './modules/library.js';
 import { initSettingsView } from './modules/settings.js';
 import { createPlayerController } from './modules/player.js';
 import { downloadManager } from './modules/downloadManager.js';
-import { openLiveSniffer, setRecentsPrivacyHidden } from './bridge/nativeBridge.js';
+import { openLiveSniffer, setRecentsPrivacyHidden, syncSafeAreaInsets } from './bridge/nativeBridge.js';
 
 const toastsEl = document.getElementById('vx-toasts');
 function toast(message, kind = 'info') {
@@ -73,10 +73,15 @@ if (!('closedBy' in HTMLDialogElement.prototype)) {
   });
 }
 
-// Language & scroll-hiding topbar fallback
+// Language, safe-area insets & scroll-hiding topbar fallback
 const settings = getSettings();
 setLanguage(settings.lang);
 setRecentsPrivacyHidden(Boolean(settings.recentsPrivacy));
+syncSafeAreaInsets();
+window.addEventListener('resize', () => syncSafeAreaInsets(), { passive: true });
+globalThis.Capacitor?.Plugins?.App?.addListener?.('appStateChange', ({ isActive }) => {
+  if (isActive) syncSafeAreaInsets();
+});
 
 if (!CSS.supports('container-type', 'scroll-state')) {
   const topbar = document.getElementById('vx-topbar');
@@ -90,14 +95,24 @@ if (!CSS.supports('container-type', 'scroll-state')) {
 }
 
 function refreshI18nLabels() {
-  const map = { navHome: 'home', navTools: 'tools', navLibrary: 'gallery', navSettings: 'settings' };
+  const map = { navHome: 'navHome', navTools: 'navTools', navLibrary: 'navLibrary', navSettings: 'navSettings' };
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     const key = map[el.dataset.i18n];
     if (key) {
-      const label = key === 'gallery' ? 'Library' : t(key);
-      el.textContent = label.charAt(0).toUpperCase() + label.slice(1);
+      const label = key === 'navLibrary' ? (t('navLibrary') !== 'navLibrary' ? t('navLibrary') : 'Library') : t(key);
+      el.textContent = label;
     }
   });
+}
+
+const bottomZoneEl = document.querySelector('.bottom-zone');
+function updateDockClearance() {
+  if (!bottomZoneEl) return;
+  const h = Math.ceil(bottomZoneEl.getBoundingClientRect().height);
+  if (h > 0) document.documentElement.style.setProperty('--vx-dock-h', `${h}px`);
+}
+if (typeof ResizeObserver !== 'undefined' && bottomZoneEl) {
+  new ResizeObserver(updateDockClearance).observe(bottomZoneEl);
 }
 
 // View Routing via View Transitions API
@@ -113,6 +128,7 @@ function applyTabDom(tabName) {
   if (thumbIntake) thumbIntake.hidden = tabName !== 'home';
   const activePanel = panels.find((p) => p.dataset.view === tabName);
   activePanel?.focus({ preventScroll: true });
+  requestAnimationFrame(updateDockClearance);
 }
 
 function switchTab(tabName) {
@@ -138,6 +154,7 @@ const player = createPlayerController({
 });
 
 homeApi = initHomeView(document.getElementById('view-home'), openSheet, toast, {
+  closeSheet,
   onOpenTool: (toolId, prefill = '') => {
     switchTab('tools');
     toolsApi?.openTool(toolId, prefill);
@@ -145,6 +162,7 @@ homeApi = initHomeView(document.getElementById('view-home'), openSheet, toast, {
 });
 
 toolsApi = initToolsView(document.getElementById('view-tools'), openSheet, toast, {
+  closeSheet,
   onExtractUrl: (url) => {
     closeSheet();
     switchTab('home');
@@ -155,6 +173,7 @@ toolsApi = initToolsView(document.getElementById('view-tools'), openSheet, toast
 });
 
 libraryApi = initLibraryView(document.getElementById('view-library'), openSheet, toast, {
+  closeSheet,
   onPlayItem: (item) => player.open(item),
   onExtractUrl: (url) => {
     switchTab('home');
@@ -181,6 +200,13 @@ document.getElementById('btn-top-lens').addEventListener('click', () => {
 
 document.getElementById('btn-top-sniffer').addEventListener('click', async () => {
   const res = await openLiveSniffer('https://');
+  if (res?.ok && res?.streamUrl) {
+    const inp = document.getElementById('vx-thumb-url');
+    if (inp) inp.value = res.streamUrl;
+    switchTab('home');
+    homeApi?.extractUrl(res.streamUrl);
+    return;
+  }
   if (res?.webFallback) {
     switchTab('tools');
     toolsApi?.openTool('media-sniffer');

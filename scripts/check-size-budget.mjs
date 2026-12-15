@@ -37,12 +37,18 @@ const projectedApk = CAPACITOR_R8_BASE_BYTES + pubStats.deflated + resStats.defl
 const fmtMb = (b) => `${(b / (1024 * 1024)).toFixed(2)} MB`;
 const fmtKb = (b) => `${(b / 1024).toFixed(1)} KB`;
 
-console.log('=== Vexzha Sub-5MB APK Size Budget Audit ===');
+const gradleTxt = readFileSync(resolve(root, 'android/app/build.gradle'), 'utf8');
+if (/splits\s*\{[\s\S]*?\babi\b/m.test(gradleTxt)) {
+  console.error('FAIL: android/app/build.gradle must build a single universal APK without ABI splits.');
+  process.exit(1);
+}
+
+console.log('=== Vexzha Sub-5MB Universal APK Size Budget Audit ===');
 console.log(`public/ payload      : ${pubStats.files} files | raw ${fmtKb(pubStats.raw)} | deflate ${fmtKb(pubStats.deflated)}`);
 console.log(`android/res/ payload : ${resStats.files} files | raw ${fmtKb(resStats.raw)} | deflate ${fmtKb(resStats.deflated)}`);
 console.log(`android/java/ source : ${javaStats.files} files | raw ${fmtKb(javaStats.raw)}`);
 console.log(`Capacitor+OkHttp R8  : ~${fmtMb(CAPACITOR_R8_BASE_BYTES)} baseline`);
-console.log(`Projected arm64 APK  : ${fmtMb(projectedApk)} (target <= ${fmtMb(PROJECTED_APK_MAX)}, hard cap ${fmtMb(HARD_APK_CAP)})`);
+console.log(`Projected universal  : ${fmtMb(projectedApk)} (target <= ${fmtMb(PROJECTED_APK_MAX)}, hard cap ${fmtMb(HARD_APK_CAP)})`);
 
 if (pubStats.deflated > PUBLIC_DEFLATE_MAX) {
   console.error(`FAIL: public/ deflated payload exceeds 1.50 MB budget.`);

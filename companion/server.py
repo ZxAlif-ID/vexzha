@@ -65,7 +65,7 @@ MIME_OVERRIDES = {
 history_db = HistoryStore(DATA_DIR / "vexzha.db")
 tasks: dict[str, dict[str, Any]] = {}
 
-app = FastAPI(title="Vexzha Companion", version="0.2.0-alpha.1")
+app = FastAPI(title="Vexzha Companion", version="0.2.0-alpha.2")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -195,7 +195,7 @@ def health() -> dict[str, Any]:
     return {
         "ok": True,
         "service": "vexzha-companion",
-        "version": "0.2.0-alpha.1",
+        "version": "0.2.0-alpha.2",
         "mode": MODE,
         "pin_required": bool(ACCESS_PIN),
     }

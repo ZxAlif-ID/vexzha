@@ -1,5 +1,5 @@
 import { escapeHtml } from '../utils/filename.js';
-import { saveBytesToDevice } from '../bridge/nativeBridge.js';
+import { attachImageFallback, saveBytesToDevice } from '../bridge/nativeBridge.js';
 
 function fmtTime(sec) {
   if (!Number.isFinite(sec) || sec <= 0) return '00:00';
@@ -45,11 +45,19 @@ export function createPlayerController({ onFindOrigin, toast }) {
     if (activeMedia?.pause) activeMedia.pause();
     slot.innerHTML = '';
     activeMedia = null;
+    activeItem = null;
     root.hidden = true;
     rotated = false;
+    speedIdx = 1;
+    btnSpeed.textContent = '1.0x';
+    btnMute.textContent = 'Mute';
+    btnLoop.textContent = 'Loop';
   }
 
   document.getElementById('vp-back').addEventListener('click', close);
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !root.hidden) close();
+  });
 
   scrub.addEventListener('input', () => {
     if (activeMedia && Number.isFinite(activeMedia.duration)) {
@@ -130,13 +138,16 @@ export function createPlayerController({ onFindOrigin, toast }) {
     }
   });
 
-  stage.addEventListener('pointerup', () => {
+  const endHold = () => {
     clearTimeout(holdTimer);
     if (activeMedia) {
       activeMedia.playbackRate = SPEEDS[speedIdx];
       btnSpeed.textContent = `${SPEEDS[speedIdx]}x`;
     }
-  });
+  };
+  stage.addEventListener('pointerup', endHold);
+  stage.addEventListener('pointercancel', endHold);
+  stage.addEventListener('pointerleave', endHold);
 
   function open(item) {
     activeItem = item;
@@ -161,16 +172,26 @@ export function createPlayerController({ onFindOrigin, toast }) {
       activeMedia = slot.querySelector('audio');
       activeMedia.play().catch(() => {});
     } else {
-      slot.innerHTML = `<img src="${escapeHtml(item.url)}" alt="${escapeHtml(item.title || 'Preview')}">`;
+      slot.innerHTML = `<img id="vp-preview-img" src="${escapeHtml(item.url)}" alt="${escapeHtml(item.title || 'Preview')}" referrerpolicy="no-referrer" decoding="async">`;
+      const imgEl = slot.querySelector('#vp-preview-img');
+      if (imgEl) attachImageFallback(imgEl, item.url);
       activeMedia = null;
     }
 
     if (activeMedia) {
+      activeMedia.addEventListener('loadedmetadata', () => {
+        if (Number.isFinite(activeMedia?.duration)) {
+          durEl.textContent = fmtTime(activeMedia.duration);
+        }
+      });
       activeMedia.addEventListener('timeupdate', () => {
         if (!activeMedia?.duration) return;
         curEl.textContent = fmtTime(activeMedia.currentTime);
         durEl.textContent = fmtTime(activeMedia.duration);
         scrub.value = String(Math.round((activeMedia.currentTime / activeMedia.duration) * 100));
+      });
+      activeMedia.addEventListener('error', () => {
+        toast('Playback failed or stream blocked.', 'error');
       });
     }
 

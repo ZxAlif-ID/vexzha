@@ -2,6 +2,12 @@
 :root {
   color-scheme: light dark;
 
+  /* Safe-area Insets (native WindowInsets --safe-top/--safe-bottom + env fallback) */
+  --vx-safe-top: max(var(--safe-top, 0px), env(safe-area-inset-top, 0px));
+  --vx-safe-bottom: max(var(--safe-bottom, 0px), env(safe-area-inset-bottom, 0px));
+  --vx-safe-left: max(var(--safe-left, 0px), env(safe-area-inset-left, 0px));
+  --vx-safe-right: max(var(--safe-right, 0px), env(safe-area-inset-right, 0px));
+
   /* 4px / 8px Spacing Spine */
   --sp-1: 4px;
   --sp-2: 8px;

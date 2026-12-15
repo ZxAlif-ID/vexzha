@@ -9,6 +9,11 @@ import {
   checkUsernameAcrossPlatforms,
   computeMd5Hex,
   inspectMediaOrigin,
+  uploadEphemeralImage,
+  buildVisualEngineLinks,
+  parseIqdbHtml,
+  searchIqdb,
+  searchTraceMoe,
   PLATFORM_CATALOG
 } from '../src-scrapers/index.js';
 
@@ -307,4 +312,116 @@ test('Shared tools: Origin Lens MD5/Booru lookup, Link Resolver, and Username+Do
   assert.equal(uname.platforms.find((p) => p.id === 'github').status, 'taken');
   assert.equal(uname.domains.length, 9);
   assert.equal(uname.domains[0].status, 'available');
+});
+
+test('YouTube Community normalizes lh3/yt3 googleusercontent =s0 and TikTok parses user-detail profiles', async () => {
+  const ytHtml = `<script>var ytInitialData = ${JSON.stringify({
+    contents: {
+      backstagePostRenderer: {
+        authorText: { simpleText: 'Linj928' },
+        authorEndpoint: { browseEndpoint: { canonicalBaseUrl: '/@Linj928' } },
+        contentText: { runs: [{ text: 'WIP sketch' }] },
+        backstageAttachment: {
+          postMultiImageRenderer: {
+            images: [
+              { backstageImageRenderer: { image: { thumbnails: [{ url: 'https://lh3.googleusercontent.com/abc=s640-c-fcrop64=1,0000', width: 640, height: 640 }] } } },
+              { backstageImageRenderer: { image: { thumbnails: [{ url: 'https://yt3.googleusercontent.com/def=s1080', width: 1080, height: 1080 }] } } }
+            ]
+          }
+        }
+      }
+    }
+  })};</script>`;
+  const yt = await extract('https://www.youtube.com/@Linj928/community', {
+    transport: mockTransport([['youtube.com/@Linj928/community', { body: ytHtml }]])
+  });
+  assert.equal(yt.ok, true);
+  assert.equal(yt.items[0].url, 'https://lh3.googleusercontent.com/abc=s0');
+  assert.equal(yt.items[1].url, 'https://yt3.googleusercontent.com/def=s0');
+
+  const ttProfileHtml = `<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">${JSON.stringify({
+    __DEFAULT_SCOPE__: {
+      'webapp.user-detail': {
+        userInfo: {
+          user: { nickname: 'Creator', uniqueId: 'creator_id', signature: 'Art & motion', avatarLarger: 'https://p16.tiktokcdn.com/av.jpg' },
+          stats: { followerCount: 5000, followingCount: 12, heartCount: 40000, videoCount: 25 }
+        }
+      }
+    }
+  })}</script>`;
+  const tt = await extract('https://www.tiktok.com/@creator_id', {
+    transport: mockTransport([['tiktok.com/@creator_id', { body: ttProfileHtml }]])
+  });
+  assert.equal(tt.ok, true);
+  assert.equal(tt.contentType, 'profile');
+  assert.equal(tt.stats.followers, 5000);
+  assert.ok(tt.caption.includes('Art & motion'));
+});
+
+test('Origin Lens: uploadEphemeralImage cascades hosts, IQDB parses HTML, and visual links never emit bare homepages', async () => {
+  assert.deepEqual(buildVisualEngineLinks(''), []);
+  const links = buildVisualEngineLinks('https://tmpfiles.org/dl/12345/frame.png');
+  assert.equal(links.length, 7);
+  assert.ok(links.some((l) => l.id === 'google_lens' && l.url.includes('lens.google.com/uploadbyurl?url=')));
+  assert.ok(links.some((l) => l.id === 'yandex' && l.url.includes('rpt=imageview')));
+  assert.ok(links.some((l) => l.id === 'bing' && l.url.includes('iss=sbi')));
+  assert.ok(links.some((l) => l.id === 'saucenao' && l.url.includes('saucenao.com/search.php?url=')));
+  assert.ok(links.some((l) => l.id === 'tineye' && l.url.includes('tineye.com/search?url=')));
+  assert.ok(links.some((l) => l.id === 'iqdb' && l.url.includes('iqdb.org/?url=')));
+
+  // Cascade: litterbox fails -> tmpfiles succeeds and rewrites /dl/
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const up = await uploadEphemeralImage(pngBytes, 'frame.png', 'image/png', {
+    nativeUpload: async ({ endpoint }) => {
+      if (endpoint.includes('litterbox')) return { ok: false, status: 503, body: '' };
+      if (endpoint.includes('tmpfiles')) {
+        return { ok: true, status: 200, body: JSON.stringify({ status: 'success', data: { url: 'https://tmpfiles.org/998877/frame.png' } }) };
+      }
+      return { ok: false, status: 500, body: '' };
+    }
+  });
+  assert.equal(up.ok, true);
+  assert.equal(up.host, 'tmpfiles.org');
+  assert.equal(up.url, 'https://tmpfiles.org/dl/998877/frame.png');
+
+  const iqdbHtml = `<table><tr><th>Best match</th></tr><tr><td class="image"><a href="//danbooru.donmai.us/posts/42"><img src="/thu/42.jpg"></a></td></tr><tr><td>1200×1600</td></tr><tr><td>95% similarity</td></tr></table>`;
+  const iqMatches = parseIqdbHtml(iqdbHtml);
+  assert.equal(iqMatches.length, 1);
+  assert.equal(iqMatches[0].confidence, 95);
+  assert.equal(iqMatches[0].postUrl, 'https://danbooru.donmai.us/posts/42');
+  assert.equal(iqMatches[0].previewUrl, 'https://iqdb.org/thu/42.jpg');
+
+  const iqRes = await searchIqdb({
+    imageUrl: 'https://tmpfiles.org/dl/998877/frame.png',
+    transport: mockTransport([['iqdb.org/?url=', { body: iqdbHtml }]])
+  });
+  assert.equal(iqRes.length, 1);
+
+  const traceRes = await searchTraceMoe({
+    bytes: pngBytes,
+    filename: 'frame.png',
+    nativeUpload: async () => ({
+      ok: true,
+      status: 200,
+      body: JSON.stringify({ result: [{ anilist: { id: 21, title: { romaji: 'Frieren' } }, episode: 3, from: 120, similarity: 0.92, image: 'https://media.trace.moe/thumb.jpg' }] })
+    })
+  });
+  assert.equal(traceRes.length, 1);
+  assert.equal(traceRes[0].confidence, 92);
+
+  const fullLens = await inspectMediaOrigin({
+    bytes: pngBytes,
+    filename: 'frame.png',
+    nativeUpload: async ({ endpoint }) => {
+      if (endpoint.includes('litterbox')) return { ok: true, status: 200, body: 'https://litterbox.catbox.moe/xyz.png' };
+      return { ok: false, status: 404, body: '' };
+    },
+    transport: mockTransport([
+      ['iqdb.org/?url=', { body: iqdbHtml }],
+      ['api.trace.moe/search', { body: { result: [] } }]
+    ])
+  });
+  assert.equal(fullLens.ephemeralUrl, 'https://litterbox.catbox.moe/xyz.png');
+  assert.equal(fullLens.visualEngines.length, 7);
+  assert.equal(fullLens.matches[0].engine, 'IQDB');
 });

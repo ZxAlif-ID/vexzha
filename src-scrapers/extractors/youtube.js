@@ -13,7 +13,7 @@ function bestThumb(thumbs) {
   const sorted = [...thumbs].sort((a, b) => ((b.width || 0) * (b.height || 0)) - ((a.width || 0) * (a.height || 0)));
   let url = sorted[0]?.url || '';
   if (url.startsWith('//')) url = 'https:' + url;
-  if (url.includes('yt3.ggpht.com') && /=s\d+/.test(url)) {
+  if ((url.includes('yt3.ggpht.com') || url.includes('yt3.googleusercontent.com') || url.includes('lh3.googleusercontent.com')) && /=s\d+/.test(url)) {
     url = url.replace(/=s\d+[^?&#]*/, '=s0');
   }
   return url;

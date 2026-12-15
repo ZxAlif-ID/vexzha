@@ -4,7 +4,7 @@ dialog.vx-sheet {
   inset-inline: 0;
   inline-size: 100%;
   max-inline-size: 460px;
-  max-block-size: 86dvh;
+  max-block-size: calc(88dvh - var(--vx-safe-top, env(safe-area-inset-top, 0px)));
   margin-inline: auto;
   padding: 0;
   border: 1px solid var(--border-hairline);
@@ -81,9 +81,10 @@ dialog.vx-sheet[open]:where(:not([data-closing]))::backdrop {
 
 .sheet-body {
   padding: var(--sp-4);
-  padding-block-end: calc(var(--sp-6) + env(safe-area-inset-bottom, 0px));
+  padding-block-start: var(--sp-5);
+  padding-block-end: calc(var(--sp-6) + var(--vx-safe-bottom, env(safe-area-inset-bottom, 0px)));
   overflow-y: auto;
-  max-block-size: 74dvh;
+  max-block-size: calc(74dvh - var(--vx-safe-bottom, env(safe-area-inset-bottom, 0px)));
 }
 
 /* Fullscreen Gesture Media Player (Hosted inside root DOM to avoid Dialog inset clipping) */
@@ -96,8 +97,8 @@ dialog.vx-sheet[open]:where(:not([data-closing]))::backdrop {
   justify-content: space-between;
   background: var(--surface-canvas);
   color: var(--ink-primary);
-  padding-block-start: env(safe-area-inset-top, 0px);
-  padding-block-end: env(safe-area-inset-bottom, 0px);
+  padding-block-start: var(--vx-safe-top, env(safe-area-inset-top, 0px));
+  padding-block-end: var(--vx-safe-bottom, env(safe-area-inset-bottom, 0px));
 }
 
 .vx-player[hidden] {

@@ -9,6 +9,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.ViewGroup;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -20,6 +21,9 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -56,9 +60,17 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#10100F"));
 
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
+            Insets sys = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+            v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
+            return windowInsets;
+        });
+
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setPadding(24, 24, 24, 16);
+        top.setPadding(24, 20, 24, 16);
         top.setGravity(Gravity.CENTER_VERTICAL);
 
         Button closeBtn = new Button(this);
@@ -92,7 +104,13 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
+        ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         ws.setMediaPlaybackRequiresUserGesture(false);
+        try {
+            CookieManager.getInstance().setAcceptCookie(true);
+            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
+        } catch (Exception ignored) {}
+
         webView.addJavascriptInterface(new SnifferJsBridge(), "VexzhaSnifferHook");
         webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new WebViewClient() {
@@ -101,14 +119,16 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
                 Uri u = req.getUrl();
                 String scheme = u.getScheme() != null ? u.getScheme().toLowerCase() : "";
                 if (!"http".equals(scheme) && !"https".equals(scheme)) {
-                    return true; // Block tiktok://, snssdk*://, intent:// hijacks
+                    return true;
                 }
                 return false;
             }
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
-                String url = req.getUrl().toString();
+                Uri u = req.getUrl();
+                if (u == null) return super.shouldInterceptRequest(view, req);
+                String url = u.toString();
                 if (isBlockedAd(url)) {
                     return new WebResourceResponse("text/plain", "utf-8", null);
                 }
@@ -121,9 +141,10 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
 
         root.addView(webView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
+        ViewCompat.requestApplyInsets(root);
 
         String target = getIntent() != null ? getIntent().getStringExtra("url") : "https://";
-        webView.loadUrl(target != null && !target.isEmpty() ? target : "https://");
+        webView.loadUrl(target != null && !target.trim().isEmpty() ? target.trim() : "https://");
         handler.postDelayed(domScanTask, 1500);
     }
 

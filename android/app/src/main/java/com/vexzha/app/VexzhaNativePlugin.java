@@ -6,6 +6,7 @@ import android.graphics.Bitmap;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
 import android.util.Base64;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
@@ -19,14 +20,14 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
+import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -37,6 +38,7 @@ import okhttp3.CookieJar;
 import okhttp3.Dns;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
+import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
@@ -44,6 +46,10 @@ import okhttp3.Response;
 
 @CapacitorPlugin(name = "VexzhaNative")
 public class VexzhaNativePlugin extends Plugin {
+    private static final String DEFAULT_MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36";
+    private static final int MAX_IMAGE_PROXY_BYTES = 8 * 1024 * 1024;
+
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final ConcurrentHashMap<String, List<Cookie>> cookieStore = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Call> inflightCalls = new ConcurrentHashMap<>();
@@ -92,6 +98,50 @@ public class VexzhaNativePlugin extends Plugin {
         .followRedirects(true)
         .build();
 
+    private OkHttpClient clientFor(boolean followRedirects, int timeoutMs) {
+        if (followRedirects && timeoutMs <= 0) return http;
+        OkHttpClient.Builder b = http.newBuilder();
+        if (!followRedirects) {
+            b.followRedirects(false).followSslRedirects(false);
+        }
+        if (timeoutMs > 0) {
+            long ms = Math.max(2000L, Math.min(180_000L, timeoutMs));
+            b.connectTimeout(Math.min(ms, 25_000L), TimeUnit.MILLISECONDS);
+            b.readTimeout(ms, TimeUnit.MILLISECONDS);
+            b.writeTimeout(ms, TimeUnit.MILLISECONDS);
+        }
+        return b.build();
+    }
+
+    private static String sniffImageMime(byte[] bytes, String contentType) {
+        if (contentType != null) {
+            String clean = contentType.split(";", 2)[0].trim().toLowerCase(Locale.US);
+            if (clean.startsWith("image/")) return clean;
+        }
+        if (bytes.length >= 12) {
+            if ((bytes[0] & 0xFF) == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) return "image/png";
+            if ((bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xD8 && (bytes[2] & 0xFF) == 0xFF) return "image/jpeg";
+            if (bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38) return "image/gif";
+            if (bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46
+                && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50) return "image/webp";
+        }
+        if (bytes.length >= 5) {
+            String head = new String(bytes, 0, Math.min(64, bytes.length), StandardCharsets.UTF_8).trim().toLowerCase(Locale.US);
+            if (head.startsWith("<svg") || head.contains("<svg")) return "image/svg+xml";
+        }
+        return "image/jpeg";
+    }
+
+    @PluginMethod
+    public void getSafeAreaInsets(PluginCall call) {
+        JSObject out = new JSObject();
+        out.put("top", MainActivity.safeTopDp);
+        out.put("bottom", MainActivity.safeBottomDp);
+        out.put("left", MainActivity.safeLeftDp);
+        out.put("right", MainActivity.safeRightDp);
+        call.resolve(out);
+    }
+
     @PluginMethod
     public void setNetworkOptions(PluginCall call) {
         this.ipv4Only = call.getBoolean("ipv4Only", false);
@@ -120,33 +170,41 @@ public class VexzhaNativePlugin extends Plugin {
             return;
         }
         String reqId = call.getString("reqId", String.valueOf(System.nanoTime()));
-        String method = call.getString("method", "GET").toUpperCase();
+        String method = call.getString("method", "GET").toUpperCase(Locale.US);
         JSObject headersObj = call.getObject("headers", new JSObject());
         String bodyStr = call.getString("body", null);
         boolean followRedirects = call.getBoolean("followRedirects", true);
+        int timeoutMs = call.getInt("timeoutMs", 0);
 
         executor.execute(() -> {
             try {
                 Request.Builder rb = new Request.Builder().url(url);
+                String contentTypeHeader = null;
+                boolean hasUa = false;
                 Iterator<String> keys = headersObj.keys();
                 while (keys.hasNext()) {
                     String k = keys.next();
                     String v = headersObj.getString(k);
-                    if (v != null) rb.header(k, v);
+                    if (v != null) {
+                        rb.header(k, v);
+                        if ("content-type".equalsIgnoreCase(k)) contentTypeHeader = v;
+                        if ("user-agent".equalsIgnoreCase(k)) hasUa = true;
+                    }
                 }
-                if ("POST".equals(method) || "PUT".equals(method)) {
-                    RequestBody reqBody = RequestBody.create(
-                        bodyStr == null ? "" : bodyStr,
-                        MediaType.parse("application/json; charset=utf-8")
-                    );
+                if (!hasUa) rb.header("User-Agent", DEFAULT_MOBILE_UA);
+
+                if ("POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method)) {
+                    MediaType mt = MediaType.parse(contentTypeHeader != null ? contentTypeHeader : "application/json; charset=utf-8");
+                    RequestBody reqBody = RequestBody.create(bodyStr == null ? "" : bodyStr, mt);
                     rb.method(method, reqBody);
+                } else if ("DELETE".equals(method) && bodyStr != null) {
+                    MediaType mt = MediaType.parse(contentTypeHeader != null ? contentTypeHeader : "application/json; charset=utf-8");
+                    rb.method(method, RequestBody.create(bodyStr, mt));
                 } else {
                     rb.method(method, null);
                 }
 
-                OkHttpClient client = followRedirects
-                    ? http
-                    : http.newBuilder().followRedirects(false).followSslRedirects(false).build();
+                OkHttpClient client = clientFor(followRedirects, timeoutMs);
                 Call okCall = client.newCall(rb.build());
                 inflightCalls.put(reqId, okCall);
                 try (Response resp = okCall.execute()) {
@@ -156,7 +214,7 @@ public class VexzhaNativePlugin extends Plugin {
                     out.put("body", resp.body() != null ? resp.body().string() : "");
                     JSObject respHeaders = new JSObject();
                     for (String name : resp.headers().names()) {
-                        respHeaders.put(name.toLowerCase(), resp.header(name));
+                        respHeaders.put(name.toLowerCase(Locale.US), resp.header(name));
                     }
                     out.put("headers", respHeaders);
                     call.resolve(out);
@@ -164,7 +222,148 @@ public class VexzhaNativePlugin extends Plugin {
                     inflightCalls.remove(reqId);
                 }
             } catch (Exception e) {
+                inflightCalls.remove(reqId);
                 call.reject("HTTP request failed: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void fetchImageDataUrl(PluginCall call) {
+        String url = call.getString("url", "").trim();
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            call.reject("Valid http(s) url is required");
+            return;
+        }
+        String referer = call.getString("referer", "");
+        String origin = call.getString("origin", "");
+        String userAgent = call.getString("userAgent", DEFAULT_MOBILE_UA);
+        int maxBytes = Math.min(MAX_IMAGE_PROXY_BYTES, Math.max(65536, call.getInt("maxBytes", MAX_IMAGE_PROXY_BYTES)));
+
+        executor.execute(() -> {
+            try {
+                Request.Builder rb = new Request.Builder()
+                    .url(url)
+                    .header("User-Agent", (userAgent == null || userAgent.isEmpty()) ? DEFAULT_MOBILE_UA : userAgent)
+                    .header("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8");
+                if (referer != null && !referer.isEmpty()) {
+                    rb.header("Referer", referer);
+                }
+                if (origin != null && !origin.isEmpty()) {
+                    rb.header("Origin", origin);
+                }
+
+                OkHttpClient client = clientFor(true, 20_000);
+                try (Response resp = client.newCall(rb.build()).execute()) {
+                    if (!resp.isSuccessful() || resp.body() == null) {
+                        call.reject("Image HTTP " + resp.code());
+                        return;
+                    }
+                    long declaredLen = resp.body().contentLength();
+                    if (declaredLen > maxBytes) {
+                        call.reject("Image exceeds maxBytes cap (" + declaredLen + ")");
+                        return;
+                    }
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] buf = new byte[16384];
+                    int total = 0;
+                    try (InputStream is = resp.body().byteStream()) {
+                        int n;
+                        while ((n = is.read(buf)) != -1) {
+                            total += n;
+                            if (total > maxBytes) {
+                                call.reject("Image stream exceeded " + maxBytes + " bytes");
+                                return;
+                            }
+                            baos.write(buf, 0, n);
+                        }
+                    }
+                    byte[] data = baos.toByteArray();
+                    String mime = sniffImageMime(data, resp.header("Content-Type"));
+                    String dataUrl = "data:" + mime + ";base64," + Base64.encodeToString(data, Base64.NO_WRAP);
+
+                    JSObject out = new JSObject();
+                    out.put("ok", true);
+                    out.put("dataUrl", dataUrl);
+                    out.put("mime", mime);
+                    out.put("bytes", data.length);
+                    out.put("finalUrl", resp.request().url().toString());
+                    call.resolve(out);
+                }
+            } catch (Exception e) {
+                call.reject("fetchImageDataUrl failed: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void httpMultipartUpload(PluginCall call) {
+        String endpoint = call.getString("endpoint", call.getString("url", "")).trim();
+        if (!endpoint.startsWith("http://") && !endpoint.startsWith("https://")) {
+            call.reject("Valid http(s) endpoint is required");
+            return;
+        }
+        String fieldName = call.getString("fieldName", "file");
+        String b64Raw = call.getString("base64Data", call.getString("base64", ""));
+        if (b64Raw == null || b64Raw.isEmpty()) {
+            call.reject("base64Data is required");
+            return;
+        }
+        String filename = call.getString("filename", "upload.bin");
+        String mimeType = call.getString("mimeType", call.getString("mime", "application/octet-stream"));
+        JSObject extraFields = call.getObject("extraFields", new JSObject());
+        JSObject headersObj = call.getObject("headers", new JSObject());
+        int timeoutMs = call.getInt("timeoutMs", 30_000);
+
+        executor.execute(() -> {
+            try {
+                String cleanB64 = b64Raw;
+                int commaIdx = cleanB64.indexOf(',');
+                if (cleanB64.startsWith("data:") && commaIdx > 0) {
+                    cleanB64 = cleanB64.substring(commaIdx + 1);
+                }
+                byte[] fileBytes = Base64.decode(cleanB64, Base64.DEFAULT);
+
+                MultipartBody.Builder mb = new MultipartBody.Builder().setType(MultipartBody.FORM);
+                Iterator<String> fieldKeys = extraFields.keys();
+                while (fieldKeys.hasNext()) {
+                    String k = fieldKeys.next();
+                    String v = extraFields.getString(k);
+                    if (v != null) mb.addFormDataPart(k, v);
+                }
+                MediaType mt = MediaType.parse(mimeType);
+                if (mt == null) mt = MediaType.parse("application/octet-stream");
+                mb.addFormDataPart(fieldName, filename, RequestBody.create(fileBytes, mt));
+
+                Request.Builder rb = new Request.Builder().url(endpoint).post(mb.build());
+                boolean hasUa = false;
+                Iterator<String> hKeys = headersObj.keys();
+                while (hKeys.hasNext()) {
+                    String k = hKeys.next();
+                    String v = headersObj.getString(k);
+                    if (v != null && !"content-type".equalsIgnoreCase(k)) {
+                        rb.header(k, v);
+                        if ("user-agent".equalsIgnoreCase(k)) hasUa = true;
+                    }
+                }
+                if (!hasUa) rb.header("User-Agent", DEFAULT_MOBILE_UA);
+
+                OkHttpClient client = clientFor(true, timeoutMs);
+                try (Response resp = client.newCall(rb.build()).execute()) {
+                    JSObject out = new JSObject();
+                    out.put("ok", resp.isSuccessful());
+                    out.put("status", resp.code());
+                    out.put("finalUrl", resp.request().url().toString());
+                    out.put("body", resp.body() != null ? resp.body().string() : "");
+                    JSObject respHeaders = new JSObject();
+                    for (String name : resp.headers().names()) {
+                        respHeaders.put(name.toLowerCase(Locale.US), resp.header(name));
+                    }
+                    out.put("headers", respHeaders);
+                    call.resolve(out);
+                }
+            } catch (Exception e) {
+                call.reject("Multipart upload failed: " + e.getMessage());
             }
         });
     }
@@ -183,22 +382,33 @@ public class VexzhaNativePlugin extends Plugin {
         executor.execute(() -> {
             try {
                 Request.Builder rb = new Request.Builder().url(url);
+                boolean hasUa = false;
                 Iterator<String> keys = headersObj.keys();
                 while (keys.hasNext()) {
                     String k = keys.next();
                     String v = headersObj.getString(k);
-                    if (v != null) rb.header(k, v);
+                    if (v != null) {
+                        rb.header(k, v);
+                        if ("user-agent".equalsIgnoreCase(k)) hasUa = true;
+                    }
                 }
+                if (!hasUa) rb.header("User-Agent", DEFAULT_MOBILE_UA);
+
                 try (Response resp = http.newCall(rb.build()).execute()) {
                     if (!resp.isSuccessful() || resp.body() == null) {
                         call.reject("Download HTTP " + resp.code());
                         return;
                     }
-                    long bytes = MediaPaths.copyStreamToDownloads(getContext(), filename, mime, resp.body().byteStream());
+                    String resolvedMime = MediaPaths.inferMime(filename, resp.header("Content-Type", mime));
+                    MediaPaths.SavedResult saved = MediaPaths.copyStreamToDownloadsWithUri(
+                        getContext(), filename, resolvedMime, resp.body().byteStream()
+                    );
                     JSObject out = new JSObject();
                     out.put("ok", true);
-                    out.put("bytes", bytes);
-                    out.put("filename", MediaPaths.sanitizeFilename(filename, "vexzha_media"));
+                    out.put("bytes", saved.bytes);
+                    out.put("filename", saved.filename);
+                    out.put("uri", saved.uri.toString());
+                    out.put("path", saved.uri.toString());
                     call.resolve(out);
                 }
             } catch (Exception e) {
@@ -214,11 +424,17 @@ public class VexzhaNativePlugin extends Plugin {
         String b64 = call.getString("base64", "");
         executor.execute(() -> {
             try {
-                byte[] data = Base64.decode(b64, Base64.DEFAULT);
+                String cleanB64 = b64;
+                int commaIdx = cleanB64.indexOf(',');
+                if (cleanB64.startsWith("data:") && commaIdx > 0) {
+                    cleanB64 = cleanB64.substring(commaIdx + 1);
+                }
+                byte[] data = Base64.decode(cleanB64, Base64.DEFAULT);
                 Uri uri = MediaPaths.writeBytesToDownloads(getContext(), filename, mime, data);
                 JSObject out = new JSObject();
                 out.put("ok", true);
                 out.put("uri", uri.toString());
+                out.put("path", uri.toString());
                 out.put("bytes", data.length);
                 call.resolve(out);
             } catch (Exception e) {
@@ -230,6 +446,9 @@ public class VexzhaNativePlugin extends Plugin {
     @PluginMethod
     public void openLiveSniffer(PluginCall call) {
         String targetUrl = call.getString("url", "https://");
+        if (targetUrl == null || targetUrl.trim().isEmpty()) {
+            targetUrl = "https://";
+        }
         Intent intent = new Intent(getContext(), VexzhaSnifferActivity.class);
         intent.putExtra("url", targetUrl);
         startActivityForResult(call, intent, "onSnifferResult");
@@ -304,12 +523,20 @@ public class VexzhaNativePlugin extends Plugin {
         }
         executor.execute(() -> {
             MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+            ParcelFileDescriptor pfd = null;
             try {
                 File dir = new File(getContext().getCacheDir(), "vexzha_thumbs");
                 if (!dir.exists()) dir.mkdirs();
                 File outThumb = new File(dir, Math.abs(path.hashCode()) + ".jpg");
                 if (!outThumb.exists()) {
-                    mmr.setDataSource(path);
+                    if (path.startsWith("content://")) {
+                        pfd = getContext().getContentResolver().openFileDescriptor(Uri.parse(path), "r");
+                        if (pfd != null) mmr.setDataSource(pfd.getFileDescriptor());
+                    } else if (path.startsWith("file://")) {
+                        mmr.setDataSource(Uri.parse(path).getPath());
+                    } else {
+                        mmr.setDataSource(path);
+                    }
                     Bitmap frame = mmr.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
                     if (frame != null) {
                         try (FileOutputStream fos = new FileOutputStream(outThumb)) {
@@ -326,6 +553,7 @@ public class VexzhaNativePlugin extends Plugin {
                 call.reject("Thumbnail failed: " + e.getMessage());
             } finally {
                 try { mmr.release(); } catch (Exception ignored) {}
+                try { if (pfd != null) pfd.close(); } catch (Exception ignored) {}
             }
         });
     }

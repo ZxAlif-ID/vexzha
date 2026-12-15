@@ -1,4 +1,4 @@
-import { fetchJson } from '../core/httpClient.js';
+import { fetchJson, fetchText, httpMultipartUpload, sniffMediaType } from '../core/httpClient.js';
 
 // Pure-JS RFC 1321 MD5 implementation for offline 0ms Booru origin lookup
 const MD5_S = [
@@ -80,6 +80,93 @@ export function inspectExifC2pa(bytes, filename = '') {
   };
 }
 
+export async function uploadEphemeralImage(bytes, filename = 'vexzha_lens.png', mimeType = '', options = {}) {
+  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+  if (!buf.length) {
+    return { ok: false, error: 'Empty image payload', attempts: [] };
+  }
+  const sniff = sniffMediaType(buf, mimeType);
+  const resolvedMime = mimeType || sniff?.mime || 'image/png';
+  const resolvedExt = sniff?.ext || 'png';
+  const safeName = (filename && /\.[a-z0-9]+$/i.test(filename)) ? filename : `${filename || 'vexzha_lens'}.${resolvedExt}`;
+
+  const hosts = [
+    {
+      host: 'litterbox.catbox.moe',
+      endpoint: 'https://litterbox.catbox.moe/resources/internals/api.php',
+      fieldName: 'fileToUpload',
+      extraFields: { reqtype: 'fileupload', time: '1h' },
+      expires: '1h',
+      parseUrl: (body) => {
+        const trimmed = String(body || '').trim();
+        return /^https?:\/\/litterbox\.catbox\.moe\/\S+/i.test(trimmed) ? trimmed : '';
+      }
+    },
+    {
+      host: 'tmpfiles.org',
+      endpoint: 'https://tmpfiles.org/api/v1/upload',
+      fieldName: 'file',
+      extraFields: {},
+      expires: '1h',
+      parseUrl: (body) => {
+        try {
+          const j = JSON.parse(body || '{}');
+          const rawUrl = String(j?.data?.url || '').trim();
+          if (!rawUrl) return '';
+          return rawUrl.replace(/^https?:\/\/tmpfiles\.org\/(?!dl\/)/i, 'https://tmpfiles.org/dl/');
+        } catch {
+          return '';
+        }
+      }
+    },
+    {
+      host: 'uguu.se',
+      endpoint: 'https://uguu.se/upload',
+      fieldName: 'files[]',
+      extraFields: {},
+      expires: '3h',
+      parseUrl: (body) => {
+        try {
+          const j = JSON.parse(body || '{}');
+          const first = Array.isArray(j?.files) ? j.files[0] : null;
+          const u = String(first?.url || '').trim();
+          return /^https?:\/\//i.test(u) ? u : '';
+        } catch {
+          return '';
+        }
+      }
+    }
+  ];
+
+  const skip = new Set(options.skipHosts || []);
+  const attempts = [];
+
+  for (const h of hosts) {
+    if (skip.has(h.host)) continue;
+    try {
+      const res = await httpMultipartUpload(h.endpoint, {
+        fieldName: h.fieldName,
+        bytes: buf,
+        filename: safeName,
+        mimeType: resolvedMime,
+        extraFields: h.extraFields,
+        timeoutMs: options.timeoutMs || 25000,
+        transport: options.transport,
+        nativeUpload: options.nativeUpload
+      });
+      const uploadedUrl = res.ok ? h.parseUrl(res.body) : '';
+      if (uploadedUrl) {
+        return { ok: true, url: uploadedUrl, host: h.host, expires: h.expires, attempts };
+      }
+      attempts.push({ host: h.host, status: res.status || 0, error: res.error || `HTTP ${res.status}` });
+    } catch (err) {
+      attempts.push({ host: h.host, status: 0, error: err?.message || 'Upload failed' });
+    }
+  }
+
+  return { ok: false, error: 'All ephemeral image hosts failed', attempts };
+}
+
 export async function lookupBooruMd5(md5, options = {}) {
   const matches = [];
   const checks = [
@@ -94,7 +181,8 @@ export async function lookupBooruMd5(md5, options = {}) {
           title: `Danbooru #${p.id}`,
           sourceUrl: p.source || `https://danbooru.donmai.us/posts/${p.id}`,
           postUrl: `https://danbooru.donmai.us/posts/${p.id}`,
-          resolution: `${p.image_width || ''}x${p.image_height || ''}`,
+          previewUrl: p.preview_file_url || p.large_file_url || '',
+          resolution: p.image_width ? `${p.image_width}x${p.image_height}` : '',
           confidence: 100
         };
       },
@@ -111,7 +199,8 @@ export async function lookupBooruMd5(md5, options = {}) {
           title: `Yande.re #${p.id}`,
           sourceUrl: p.source || `https://yande.re/post/show/${p.id}`,
           postUrl: `https://yande.re/post/show/${p.id}`,
-          resolution: `${p.width || ''}x${p.height || ''}`,
+          previewUrl: p.preview_url || p.sample_url || '',
+          resolution: p.width ? `${p.width}x${p.height}` : '',
           confidence: 100
         };
       },
@@ -128,7 +217,8 @@ export async function lookupBooruMd5(md5, options = {}) {
           title: `e621 #${p.id}`,
           sourceUrl: p.sources?.[0] || `https://e621.net/posts/${p.id}`,
           postUrl: `https://e621.net/posts/${p.id}`,
-          resolution: `${p.file?.width || ''}x${p.file?.height || ''}`,
+          previewUrl: p.preview?.url || p.sample?.url || '',
+          resolution: p.file?.width ? `${p.file.width}x${p.file.height}` : '',
           confidence: 100
         };
       },
@@ -152,58 +242,205 @@ async function ctxLookup(label, url, mapper, options) {
   }
 }
 
-export async function searchTraceMoe({ imageUrl, imageBlob, transport } = {}) {
-  const endpoint = imageUrl
-    ? `https://api.trace.moe/search?anilistInfo&url=${encodeURIComponent(imageUrl)}`
-    : 'https://api.trace.moe/search?anilistInfo';
+export async function searchTraceMoe({ imageUrl, imageBlob, bytes, filename, mimeType, transport, nativeUpload } = {}) {
+  try {
+    let data = null;
+    if (imageUrl) {
+      const endpoint = `https://api.trace.moe/search?anilistInfo&url=${encodeURIComponent(imageUrl)}`;
+      const res = await fetchJson(endpoint, { transport, timeoutMs: 12000 });
+      data = res.ok ? res.data : null;
+    } else {
+      let buf = bytes instanceof Uint8Array ? bytes : (bytes ? new Uint8Array(bytes) : new Uint8Array(0));
+      if (!buf.length && imageBlob?.arrayBuffer) {
+        buf = new Uint8Array(await imageBlob.arrayBuffer());
+      }
+      if (!buf.length) return [];
+      const res = await httpMultipartUpload('https://api.trace.moe/search?anilistInfo', {
+        fieldName: 'image',
+        bytes: buf,
+        filename: filename || 'frame.jpg',
+        mimeType: mimeType || imageBlob?.type || 'image/jpeg',
+        timeoutMs: 15000,
+        transport,
+        nativeUpload
+      });
+      if (res.ok && res.body) {
+        try {
+          data = JSON.parse(res.body);
+        } catch {
+          data = null;
+        }
+      }
+    }
 
-  const res = imageUrl
-    ? await fetchJson(endpoint, { transport, timeoutMs: 12000 })
-    : await (async () => {
-        const form = new FormData();
-        form.append('image', imageBlob);
-        return fetchJson(endpoint, { method: 'POST', body: form, transport, timeoutMs: 15000 });
-      })();
+    if (!Array.isArray(data?.result)) return [];
+    return data.result.slice(0, 6).map((r) => ({
+      engine: 'trace.moe',
+      title: r.anilist?.title?.romaji || r.anilist?.title?.english || r.filename || 'Anime Scene',
+      episode: r.episode || '',
+      atSec: Math.round(r.from || 0),
+      confidence: Math.round((r.similarity || 0) * 100),
+      postUrl: r.anilist?.id ? `https://anilist.co/anime/${r.anilist.id}` : '',
+      previewUrl: r.image || '',
+      videoPreviewUrl: r.video || ''
+    }));
+  } catch {
+    return [];
+  }
+}
 
-  if (!res.ok || !Array.isArray(res.data?.result)) return [];
-  return res.data.result.slice(0, 6).map((r) => ({
-    engine: 'trace.moe',
-    title: r.anilist?.title?.romaji || r.anilist?.title?.english || r.filename || 'Anime Scene',
-    episode: r.episode || '',
-    atSec: Math.round(r.from || 0),
-    confidence: Math.round((r.similarity || 0) * 100),
-    postUrl: r.anilist?.id ? `https://anilist.co/anime/${r.anilist.id}` : '',
-    previewUrl: r.image || '',
-    videoPreviewUrl: r.video || ''
-  }));
+function normalizeIqdbUrl(raw, base = 'https://iqdb.org') {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.startsWith('//')) return 'https:' + s;
+  if (s.startsWith('/')) return base + s;
+  return s;
+}
+
+export function parseIqdbHtml(html) {
+  const text = String(html || '');
+  if (!text) return [];
+  const matches = [];
+  const tableRe = /<table[^>]*>([\s\S]*?)<\/table>/gi;
+  let m;
+  while ((m = tableRe.exec(text)) !== null) {
+    const block = m[1];
+    if (/Your image|No relevant matches/i.test(block)) continue;
+    const kindM = /<th[^>]*>([^<]*(?:Best match|Additional match|Possible match)[^<]*)<\/th>/i.exec(block);
+    const linkM = /<td[^>]+class=['"]?image['"]?[^>]*>\s*<a[^>]+href=['"]([^'"]+)['"]/i.exec(block);
+    const simM = /(\d{1,3})%\s*similarity/i.exec(block);
+    if (!kindM && !simM) continue;
+    if (!linkM) continue;
+
+    const postUrl = normalizeIqdbUrl(linkM[1]);
+    if (!postUrl || postUrl.includes('iqdb.org/')) continue;
+
+    const imgM = /<img[^>]+src=['"]([^'"]+)['"]/i.exec(block);
+    const previewUrl = imgM ? normalizeIqdbUrl(imgM[1]) : '';
+    const resM = /(\d+)\s*(?:&times;|×|x)\s*(\d+)/i.exec(block);
+    const resolution = resM ? `${resM[1]}x${resM[2]}` : '';
+    const confidence = simM ? Math.min(100, Number(simM[1]) || 0) : 75;
+    const matchKind = kindM ? kindM[1].trim() : 'Match';
+
+    let site = 'IQDB';
+    try {
+      site = new URL(postUrl).hostname.replace(/^www\./, '').split('.')[0];
+      site = site.charAt(0).toUpperCase() + site.slice(1);
+    } catch {}
+
+    matches.push({
+      engine: 'IQDB',
+      title: `${site} (${matchKind})`,
+      sourceUrl: postUrl,
+      postUrl,
+      previewUrl,
+      resolution,
+      confidence
+    });
+  }
+  return matches.sort((a, b) => (b.confidence || 0) - (a.confidence || 0));
+}
+
+export async function searchIqdb({ imageUrl, bytes, filename, mimeType, transport, nativeUpload } = {}) {
+  try {
+    let res;
+    if (imageUrl) {
+      res = await fetchText(`https://iqdb.org/?url=${encodeURIComponent(imageUrl)}`, { transport, timeoutMs: 12000 });
+    } else if (bytes?.length) {
+      res = await httpMultipartUpload('https://iqdb.org/', {
+        fieldName: 'file',
+        bytes,
+        filename: filename || 'query.png',
+        mimeType: mimeType || 'image/png',
+        extraFields: { MAX_FILE_SIZE: '8388608' },
+        timeoutMs: 15000,
+        transport,
+        nativeUpload
+      });
+    } else {
+      return [];
+    }
+    if (!res.ok || !res.body) return [];
+    return parseIqdbHtml(res.body).slice(0, 6);
+  } catch {
+    return [];
+  }
 }
 
 export function buildVisualEngineLinks(imageUrl = '') {
-  const enc = encodeURIComponent(imageUrl || '');
+  const clean = String(imageUrl || '').trim();
+  if (!/^https?:\/\//i.test(clean)) return [];
+  const enc = encodeURIComponent(clean);
   return [
-    { id: 'google_lens', name: 'Google Lens', url: imageUrl ? `https://lens.google.com/uploadbyurl?url=${enc}` : 'https://lens.google.com/' },
-    { id: 'yandex', name: 'Yandex Images', url: imageUrl ? `https://yandex.com/images/search?rpt=imageview&url=${enc}` : 'https://yandex.com/images/' },
-    { id: 'saucenao', name: 'SauceNAO', url: imageUrl ? `https://saucenao.com/search.php?url=${enc}` : 'https://saucenao.com/' },
-    { id: 'ascii2d', name: 'Ascii2D', url: imageUrl ? `https://ascii2d.net/search/url/${enc}` : 'https://ascii2d.net/' },
-    { id: 'iqdb', name: 'IQDB', url: imageUrl ? `https://iqdb.org/?url=${enc}` : 'https://iqdb.org/' },
-    { id: 'tineye', name: 'TinEye', url: imageUrl ? `https://tineye.com/search?url=${enc}` : 'https://tineye.com/' }
+    { id: 'google_lens', name: 'Google Lens', url: `https://lens.google.com/uploadbyurl?url=${enc}` },
+    { id: 'yandex', name: 'Yandex Images', url: `https://yandex.com/images/search?rpt=imageview&url=${enc}` },
+    { id: 'bing', name: 'Bing Visual', url: `https://www.bing.com/images/search?view=detailv2&iss=sbi&form=SBIVSP&q=imgurl:${enc}` },
+    { id: 'saucenao', name: 'SauceNAO', url: `https://saucenao.com/search.php?url=${enc}` },
+    { id: 'ascii2d', name: 'Ascii2D', url: `https://ascii2d.net/search/url/${enc}` },
+    { id: 'iqdb', name: 'IQDB', url: `https://iqdb.org/?url=${enc}` },
+    { id: 'tineye', name: 'TinEye', url: `https://tineye.com/search?url=${enc}` }
   ];
 }
 
-export async function inspectMediaOrigin({ bytes, filename = '', imageUrl = '', imageBlob = null, transport } = {}) {
-  const md5 = bytes?.length ? computeMd5Hex(bytes) : '';
-  const forensics = inspectExifC2pa(bytes || new Uint8Array(0), filename);
-  const [md5Matches, animeMatches] = await Promise.all([
+export async function inspectMediaOrigin({
+  bytes,
+  filename = '',
+  imageUrl = '',
+  imageBlob = null,
+  mimeType = '',
+  autoUpload = true,
+  onStatus = null,
+  transport,
+  nativeUpload
+} = {}) {
+  let buf = bytes instanceof Uint8Array ? bytes : (bytes ? new Uint8Array(bytes) : new Uint8Array(0));
+  if (!buf.length && imageBlob?.arrayBuffer) {
+    buf = new Uint8Array(await imageBlob.arrayBuffer());
+  }
+
+  const md5 = buf.length ? computeMd5Hex(buf) : '';
+  const forensics = inspectExifC2pa(buf, filename);
+
+  let effectiveUrl = String(imageUrl || '').trim();
+  let ephemeralUrl = '';
+  let ephemeralHost = '';
+  let uploadError = '';
+
+  if (!effectiveUrl && buf.length && autoUpload !== false) {
+    onStatus?.('Uploading ephemeral frame...');
+    const up = await uploadEphemeralImage(buf, filename || 'vexzha_lens.png', mimeType || imageBlob?.type || '', {
+      transport,
+      nativeUpload
+    });
+    if (up.ok && up.url) {
+      effectiveUrl = up.url;
+      ephemeralUrl = up.url;
+      ephemeralHost = up.host;
+    } else {
+      uploadError = up.error || 'Ephemeral upload failed';
+    }
+  }
+
+  onStatus?.('Querying Booru MD5 / IQDB / trace.moe...');
+  const [md5Matches, animeMatches, iqdbMatches] = await Promise.all([
     md5 ? lookupBooruMd5(md5, { transport }) : Promise.resolve([]),
-    (imageUrl || imageBlob) ? searchTraceMoe({ imageUrl, imageBlob, transport }) : Promise.resolve([])
+    (effectiveUrl || buf.length)
+      ? searchTraceMoe({ imageUrl: effectiveUrl, imageBlob, bytes: buf, filename, mimeType, transport, nativeUpload })
+      : Promise.resolve([]),
+    (effectiveUrl || buf.length)
+      ? searchIqdb({ imageUrl: effectiveUrl, bytes: buf, filename, mimeType, transport, nativeUpload })
+      : Promise.resolve([])
   ]);
 
-  const matches = [...md5Matches, ...animeMatches].sort((a, b) => (b.confidence || 0) - (a.confidence || 0));
+  const matches = [...md5Matches, ...iqdbMatches, ...animeMatches].sort((a, b) => (b.confidence || 0) - (a.confidence || 0));
   return {
     ok: true,
     md5,
     forensics,
+    ephemeralUrl,
+    ephemeralHost,
+    uploadError,
     matches,
-    visualEngines: buildVisualEngineLinks(imageUrl)
+    visualEngines: buildVisualEngineLinks(effectiveUrl)
   };
 }

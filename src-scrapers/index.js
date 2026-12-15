@@ -1,5 +1,5 @@
 import { cleanUrl, parseUrlHost, buildErrorResult } from './core/normalize.js';
-import { fetchText, fetchJson, resolveRedirects, sniffMediaType } from './core/httpClient.js';
+import { fetchText, fetchJson, resolveRedirects, sniffMediaType, httpMultipartUpload } from './core/httpClient.js';
 import { CloakWaguriClient } from './core/waguriClient.js';
 import { CompanionClient } from './core/companionClient.js';
 
@@ -24,7 +24,17 @@ import { extractGeneric } from './extractors/generic.js';
 
 import { resolveLink } from './tools/linkResolver.js';
 import { checkUsernameAcrossPlatforms, checkDomainsDoH } from './tools/usernameChecker.js';
-import { inspectMediaOrigin, computeMd5Hex, inspectExifC2pa, searchTraceMoe, buildVisualEngineLinks } from './tools/originFinder.js';
+import {
+  inspectMediaOrigin,
+  computeMd5Hex,
+  inspectExifC2pa,
+  lookupBooruMd5,
+  uploadEphemeralImage,
+  searchTraceMoe,
+  searchIqdb,
+  parseIqdbHtml,
+  buildVisualEngineLinks
+} from './tools/originFinder.js';
 
 export const PLATFORM_CATALOG = [
   // Video & Streaming (15)
@@ -207,6 +217,7 @@ export {
   cleanUrl,
   parseUrlHost,
   sniffMediaType,
+  httpMultipartUpload,
   CloakWaguriClient,
   CompanionClient,
   parseCloudShareText,
@@ -216,6 +227,10 @@ export {
   inspectMediaOrigin,
   computeMd5Hex,
   inspectExifC2pa,
+  lookupBooruMd5,
+  uploadEphemeralImage,
   searchTraceMoe,
+  searchIqdb,
+  parseIqdbHtml,
   buildVisualEngineLinks
 };

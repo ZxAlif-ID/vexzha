@@ -2,7 +2,7 @@ import { escapeHtml } from '../utils/filename.js';
 import { getLocaleList, setLanguage } from '../i18n/index.js';
 import { MINERAL_PALETTES, getSettings, isAgeConfirmed, saveNetscapeCookies, saveSettings, setAgeConfirmed } from '../utils/storage.js';
 import { clearPinCode, hasPinConfigured, setPinCode } from '../utils/pinLock.js';
-import { dumpDeviceDiagnostics, pickSaveFolder, setRecentsPrivacyHidden } from '../bridge/nativeBridge.js';
+import { dumpDeviceDiagnostics, pickSaveFolder, saveBytesToDevice, setRecentsPrivacyHidden } from '../bridge/nativeBridge.js';
 import { iconSvg } from '../utils/icons.js';
 
 export function initSettingsView(container, openSheet, toast, hooks = {}) {
@@ -131,7 +131,7 @@ export function initSettingsView(container, openSheet, toast, hooks = {}) {
     const s = getSettings();
     const locales = getLocaleList();
     const adultActive = s.showAdult && isAgeConfirmed();
-    const catalogLen = globalThis.VexzhaScrapers?.PLATFORM_CATALOG?.length || 62;
+    const catalogLen = globalThis.VexzhaScrapers?.PLATFORM_CATALOG?.length || 72;
 
     container.innerHTML = `
       <div class="stack-lg">
@@ -276,7 +276,7 @@ export function initSettingsView(container, openSheet, toast, hooks = {}) {
         return;
       }
       openSheet('Configure Vault PIN', (body) => {
-        body.innerHTML = `<div class="stack-md"><input class="field-input mono" id="p-new" type="password" inputmode="numeric" minlength="4" maxlength="10" placeholder="4-10 digits"><button type="button" class="btn btn--primary" id="p-save">Save SHA-256 PIN</button></div>`;
+        body.innerHTML = `<div class="stack-md"><input class="field-input mono" id="p-new" type="password" inputmode="numeric" minlength="4" maxlength="8" placeholder="4-8 digits"><button type="button" class="btn btn--primary" id="p-save">Save SHA-256 PIN</button></div>`;
         body.querySelector('#p-save').addEventListener('click', async () => {
           try {
             await setPinCode(body.querySelector('#p-new').value);
@@ -347,7 +347,14 @@ export function initSettingsView(container, openSheet, toast, hooks = {}) {
     container.querySelector('#set-diag').addEventListener('click', async () => {
       const d = await dumpDeviceDiagnostics();
       if (d?.ok) return toast(`Saved log: ${d.path}`);
-      toast('Diagnostics copy exported via Tools -> Diagnostics.');
+      const payload = JSON.stringify({
+        version: '0.2.0-alpha.2',
+        ua: navigator.userAgent,
+        time: new Date().toISOString(),
+        platforms: globalThis.VexzhaScrapers?.PLATFORM_CATALOG?.length || 72
+      }, null, 2);
+      await saveBytesToDevice(new TextEncoder().encode(payload), `vexzha-diag-${Date.now()}.txt`, 'text/plain');
+      toast('Exported diagnostic log.');
     });
   }
 

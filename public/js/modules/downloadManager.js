@@ -1,6 +1,6 @@
 import { formatBytes, formatFilename } from '../utils/filename.js';
 import { addGalleryItem, addHistoryEntry, getSettings, nextPlatformCounter } from '../utils/storage.js';
-import { nativeDownloadUrl, saveBytesToDevice } from '../bridge/nativeBridge.js';
+import { fetchMediaBytes, nativeDownloadUrl, saveBytesToDevice } from '../bridge/nativeBridge.js';
 import { buildPdfFromImages } from '../utils/pdfWriter.js';
 
 class DownloadManager {
@@ -46,6 +46,7 @@ class DownloadManager {
       title: meta.title || filename,
       filename,
       url: format.url,
+      thumbnail: meta.thumbnail || '',
       sourceUrl: meta.sourceUrl || format.url,
       platform: meta.platform || 'Web',
       platformKey: meta.platformKey || 'generic',
@@ -72,10 +73,13 @@ class DownloadManager {
     if (!imgs.length) throw new Error('No images in this post to export.');
 
     const frames = [];
+    const reqHeaders = { ...(meta.headers || {}) };
+    if (!reqHeaders.Referer && !reqHeaders.referer && meta.sourceUrl) {
+      reqHeaders.Referer = meta.sourceUrl;
+    }
     for (const item of imgs) {
-      const resp = await fetch(item.url, { headers: meta.headers || {} });
-      if (!resp.ok) continue;
-      frames.push({ bytes: new Uint8Array(await resp.arrayBuffer()) });
+      const bytes = await fetchMediaBytes(item.url, reqHeaders);
+      if (bytes && bytes.length) frames.push({ bytes });
     }
     if (!frames.length) throw new Error('Could not fetch images for PDF.');
     const pdfBytes = await buildPdfFromImages(frames, { preset });
@@ -155,6 +159,8 @@ class DownloadManager {
         platform: task.platform,
         category: task.category,
         url: task.url,
+        thumbnail: task.category === 'image' ? task.url : (task.thumbnail || ''),
+        sourceUrl: task.sourceUrl,
         filesize: task.total,
         isAdult: task.isAdult
       });

@@ -1,6 +1,6 @@
 import { escapeHtml } from '../utils/filename.js';
 import { getCookiesForUrl, getSettings, isAgeConfirmed } from '../utils/storage.js';
-import { readClipboardText, triggerHaptic, writeClipboardText } from '../bridge/nativeBridge.js';
+import { attachImageFallback, readClipboardText, triggerHaptic, writeClipboardText } from '../bridge/nativeBridge.js';
 import { downloadManager } from './downloadManager.js';
 import { iconSvg } from '../utils/icons.js';
 
@@ -79,14 +79,18 @@ export function initHomeView(container, openSheet, toast, hooks = {}) {
         const allowAdult = settings.showAdult && isAgeConfirmed();
         const results = [];
         for (const u of lines) {
-          const r = await getApi().extract(u, {
-            allowAdult,
-            waguriEnabled: Boolean(settings.waguriEnabled && settings.waguriUrl),
-            waguriUrl: settings.waguriUrl,
-            companionUrl: settings.companionUrl,
-            cookies: getCookiesForUrl(u)
-          });
-          results.push(r);
+          try {
+            const r = await getApi().extract(u, {
+              allowAdult,
+              waguriEnabled: Boolean(settings.waguriEnabled && settings.waguriUrl),
+              waguriUrl: settings.waguriUrl,
+              companionUrl: settings.companionUrl,
+              cookies: getCookiesForUrl(u)
+            });
+            results.push(r);
+          } catch (err) {
+            results.push({ ok: false, sourceUrl: u, platform: 'Web', error: err?.message || 'Extract failed', formats: [] });
+          }
         }
         listEl.innerHTML = `
           <div class="hairline-list">
@@ -113,6 +117,7 @@ export function initHomeView(container, openSheet, toast, hooks = {}) {
               q++;
             }
           });
+          if (q > 0) hooks.closeSheet?.();
           toast(`Queued ${q} downloads.`);
         });
       });
@@ -146,7 +151,7 @@ export function initHomeView(container, openSheet, toast, hooks = {}) {
 
           <div class="home-hero">
             <h1 class="hero-display">Drop any link.</h1>
-            <p class="section-sub">62+ platforms on-device, zero ads, instant tools.</p>
+            <p class="section-sub">${getApi()?.PLATFORM_CATALOG?.length || 72}+ platforms on-device, zero ads, instant tools.</p>
             <div class="cluster" style="justify-content:center;">
               <button type="button" class="btn btn--sm" id="home-sc-lens">${iconSvg('lens', 15)} Origin Lens</button>
               <button type="button" class="btn btn--sm" id="home-sc-sniffer">${iconSvg('sniffer', 15)} Live Sniffer</button>
@@ -202,7 +207,7 @@ export function initHomeView(container, openSheet, toast, hooks = {}) {
             ${hasVideoPreview
               ? `<video controls playsinline preload="metadata" poster="${escapeHtml(r.thumbnail || '')}" src="${escapeHtml(r.formats[0].url)}"></video>`
               : activePreviewUrl
-                ? `<img src="${escapeHtml(activePreviewUrl)}" alt="${escapeHtml(r.title)}">`
+                ? `<img id="vx-stage-hero-img" src="${escapeHtml(activePreviewUrl)}" alt="${escapeHtml(r.title)}" referrerpolicy="no-referrer" decoding="async">`
                 : `<div style="display:flex;align-items:center;justify-content:center;block-size:100%;" class="tiny">No visual preview</div>`
             }
             <div class="stage-badge-row">
@@ -228,7 +233,7 @@ export function initHomeView(container, openSheet, toast, hooks = {}) {
               <div class="carousel-strip">
                 ${imgs.map((it, idx) => `
                   <button type="button" class="carousel-thumb" data-slide="${idx}" aria-pressed="${idx === activeSlide}" aria-label="Preview image ${idx + 1}">
-                    <img src="${escapeHtml(it.thumbnail || it.url)}" alt="${escapeHtml(it.title || '')}">
+                    <img data-carousel-img="${idx}" src="${escapeHtml(it.thumbnail || it.url)}" alt="${escapeHtml(it.title || '')}" referrerpolicy="no-referrer" decoding="async">
                   </button>
                 `).join('')}
               </div>
@@ -276,7 +281,7 @@ export function initHomeView(container, openSheet, toast, hooks = {}) {
             </div>
           `).join('')}
 
-          <div class="hairline-row">
+          <div class="hairline-row hairline-row--wrap">
             <span class="tiny">Want clean slate or multi-URL batch?</span>
             <div class="cluster">
               <button type="button" class="btn btn--sm" id="btn-stage-batch">Batch</button>
@@ -286,6 +291,15 @@ export function initHomeView(container, openSheet, toast, hooks = {}) {
         </div>
       </div>
     `;
+
+    const imgReferer = r.headers?.Referer || r.headers?.referer || r.sourceUrl || '';
+    const heroImg = container.querySelector('#vx-stage-hero-img');
+    if (heroImg && activePreviewUrl) attachImageFallback(heroImg, activePreviewUrl, imgReferer);
+    container.querySelectorAll('[data-carousel-img]').forEach((imgEl) => {
+      const idx = Number(imgEl.dataset.carouselImg);
+      const it = imgs[idx];
+      if (it) attachImageFallback(imgEl, it.thumbnail || it.url, imgReferer);
+    });
 
     container.querySelectorAll('[data-slide]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -306,6 +320,7 @@ export function initHomeView(container, openSheet, toast, hooks = {}) {
           const val = body.querySelector('#edit-title-inp').value.trim();
           if (val) {
             lastResult.title = val;
+            hooks.closeSheet?.();
             toast('Title updated for filename & PDF export.');
             render();
           }
@@ -337,13 +352,17 @@ export function initHomeView(container, openSheet, toast, hooks = {}) {
       toast(`Queued ${imgs.length} images.`);
     });
 
-    container.querySelector('#btn-build-pdf')?.addEventListener('click', async () => {
+    container.querySelector('#btn-build-pdf')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
       try {
         toast('Building multi-page PDF...');
         const out = await downloadManager.exportCarouselPdf(r, 'fit');
         toast(`Saved ${out.filename} (${out.pages} pages).`);
       } catch (err) {
         toast(err.message || 'PDF export failed.', 'error');
+      } finally {
+        btn.disabled = false;
       }
     });
 

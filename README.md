@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-111110?style=flat-square" alt="Apache-2.0 License"></a>
-  <img src="https://img.shields.io/badge/Platforms-71%2B%20Native-E84C22?style=flat-square" alt="71+ Platforms">
+  <img src="https://img.shields.io/badge/Platforms-72%2B%20Native-E84C22?style=flat-square" alt="72+ Platforms">
   <img src="https://img.shields.io/badge/Android%20APK-%3C%205%20MB-1F6E4A?style=flat-square" alt="Sub-5MB Android APK">
   <img src="https://img.shields.io/badge/iOS-Unsigned%20IPA-214EC4?style=flat-square" alt="iOS IPA">
 </p>
@@ -26,7 +26,7 @@
 
 ## Key Capabilities
 
-- **On-Device Universal Extraction (71+ Platforms + Universal Live Sniffer):**
+- **On-Device Universal Extraction (72+ Platforms + Universal Live Sniffer):**
   - Runs directly on Android (`OkHttp 4.12 + hybrid CookieJar`) and iOS (`URLSession / CapacitorHttp`) with zero central relay server.
   - Dedicated parsers for **YouTube InnerTube + Community Posts** (`/post/`, polls, original-res `=s0` PNG/JPG carousels), **TikTok** (no-watermark + `/photo/`), **Instagram**, **X / Twitter**, **Pixiv** (incl. Ugoira), **Bilibili** (`?p=` + Referer headers), **SoundCloud** (dynamic JS `client_id`), **Twitch Clips (GQL)**, **Kick**, **Bluesky (ATProto)**, **Telegram (`t.me/s/`)**, **Reddit (DASH &amp; Galleries)**, **Mastodon &amp; Misskey**, **Gelbooru / Konachan / Yande.re / Danbooru / Safebooru / e621 / Wallhaven / Imgur / MangaDex / ArtStation**, **Pixeldrain / Gofile**, **10+ Chinese Cloud Share Decoders**, and gated **18+ Vault** platforms.
 - **Origin Lens (Reverse Media Source Finder):**
@@ -48,7 +48,7 @@
 ## Architecture &amp; Privacy
 
 - **Zero Central Backend:** Your links, cookies, media files, and history never touch any developer server. See [PRIVACY.md](PRIVACY.md).
-- **Sub-5 MB Engineering:** Pure-JS core + WebView Capacitor bridge + built-in Android (`OkHttp`, `MediaExtractor`, `MediaMuxer`, `PdfRenderer`, XML vector branding) and iOS (`WebKit`, `Photos`, `PDFKit`, `ImageIO`) APIs — keeping split APKs consistently under **5.00 MB**.
+- **Sub-5 MB Engineering:** Pure-JS core + WebView Capacitor bridge + built-in Android (`OkHttp`, `MediaExtractor`, `MediaMuxer`, `PdfRenderer`, XML vector branding) and iOS (`WebKit`, `Photos`, `PDFKit`, `ImageIO`) APIs — keeping the universal APK consistently under **5.00 MB**.
 - **Optional Sidecar Mode:** Optionally link a self-hosted `Cloak-Waguri` or Python `companion/` endpoint in **Settings** when desktop WAF/FFmpeg acceleration is desired.
 
 ---
@@ -65,7 +65,7 @@ npx cap sync android
 npx cap sync ios
 ```
 
-Dual-platform release builds run via [GitHub Actions](.github/workflows/ci.yml) (`ubuntu-latest` for R8 split Android APKs `< 5 MB` and `macos-latest` for unsigned iOS `.ipa`).
+Dual-platform release builds run via [GitHub Actions](.github/workflows/ci.yml) (`ubuntu-latest` for universal R8 Android APK `< 5 MB` and `macos-latest` for unsigned iOS `.ipa`).
 
 ---
 

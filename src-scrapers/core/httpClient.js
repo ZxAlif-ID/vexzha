@@ -230,6 +230,161 @@ export async function fetchJson(url, options = {}) {
   return { ...res, data };
 }
 
+export function bytesToBase64(bytes) {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+  const chunkSize = 0x8000;
+  let bin = '';
+  for (let i = 0; i < arr.length; i += chunkSize) {
+    bin += String.fromCharCode(...arr.subarray(i, i + chunkSize));
+  }
+  if (typeof btoa === 'function') return btoa(bin);
+  if (typeof Buffer !== 'undefined') return Buffer.from(arr).toString('base64');
+  throw new Error('Base64 encoder unavailable');
+}
+
+export async function httpMultipartUpload(endpoint, options = {}) {
+  const fieldName = options.fieldName || 'file';
+  const filename = options.filename || 'upload.bin';
+  const mimeType = options.mimeType || 'application/octet-stream';
+  const extraFields = options.extraFields || {};
+  const timeoutMs = options.timeoutMs || 30000;
+  const bytes = options.bytes instanceof Uint8Array ? options.bytes : new Uint8Array(options.bytes || []);
+  const base64Data = options.base64Data || (bytes.length ? bytesToBase64(bytes) : '');
+  const headers = {
+    'User-Agent': options.mobile ? MOBILE_USER_AGENT : DEFAULT_USER_AGENT,
+    ...(options.headers || {})
+  };
+
+  if (typeof options.nativeUpload === 'function') {
+    return options.nativeUpload({
+      endpoint,
+      fieldName,
+      base64Data,
+      bytes,
+      filename,
+      mimeType,
+      extraFields,
+      headers,
+      timeoutMs
+    });
+  }
+
+  if (typeof options.transport === 'function') {
+    try {
+      return await options.transport(endpoint, {
+        method: 'POST',
+        headers,
+        multipart: { fieldName, filename, mimeType, extraFields, bytes },
+        timeoutMs
+      });
+    } catch (err) {
+      return { ok: false, status: 0, url: endpoint, headers: {}, body: '', error: err?.message || 'Multipart transport error' };
+    }
+  }
+
+  const androidNative = typeof globalThis !== 'undefined' && globalThis.VexzhaNative?.httpMultipartUpload
+    ? globalThis.VexzhaNative
+    : globalThis.Capacitor?.Plugins?.VexzhaNative;
+  if (androidNative && typeof androidNative.httpMultipartUpload === 'function') {
+    try {
+      const res = await androidNative.httpMultipartUpload({
+        endpoint,
+        fieldName,
+        base64Data,
+        filename,
+        mimeType,
+        extraFields,
+        headers,
+        timeoutMs
+      });
+      return {
+        ok: Boolean(res.ok ?? (res.status >= 200 && res.status < 300)),
+        status: res.status || 0,
+        url: res.finalUrl || endpoint,
+        headers: res.headers || {},
+        body: res.body || '',
+        error: res.error || ''
+      };
+    } catch (err) {
+      return { ok: false, status: 0, url: endpoint, headers: {}, body: '', error: err?.message || 'Native multipart upload failed' };
+    }
+  }
+
+  const iosBridge = typeof globalThis !== 'undefined' ? globalThis.VexzhaIOSBridge : null;
+  if (iosBridge && typeof iosBridge.httpMultipartUpload === 'function') {
+    try {
+      const res = await iosBridge.httpMultipartUpload({
+        endpoint,
+        fieldName,
+        base64Data,
+        filename,
+        mimeType,
+        extraFields,
+        headers,
+        timeoutMs
+      });
+      return {
+        ok: Boolean(res.ok ?? (res.status >= 200 && res.status < 300)),
+        status: res.status || 0,
+        url: res.finalUrl || endpoint,
+        headers: res.headers || {},
+        body: res.body || '',
+        error: res.error || ''
+      };
+    } catch (err) {
+      return { ok: false, status: 0, url: endpoint, headers: {}, body: '', error: err?.message || 'iOS multipart upload failed' };
+    }
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const form = new FormData();
+    for (const [k, v] of Object.entries(extraFields)) {
+      if (v !== undefined && v !== null) form.append(k, String(v));
+    }
+    form.append(fieldName, new Blob([bytes], { type: mimeType }), filename);
+
+    const fetchHeaders = { ...headers };
+    delete fetchHeaders['Content-Type'];
+    delete fetchHeaders['content-type'];
+    if (typeof window !== 'undefined') {
+      // Browsers forbid setting User-Agent on fetch()
+      delete fetchHeaders['User-Agent'];
+    }
+
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: fetchHeaders,
+      body: form,
+      signal: controller.signal
+    });
+    const outHeaders = {};
+    resp.headers.forEach((v, k) => {
+      outHeaders[k.toLowerCase()] = v;
+    });
+    const body = await resp.text();
+    return {
+      ok: resp.ok,
+      status: resp.status,
+      url: resp.url || endpoint,
+      headers: outHeaders,
+      body
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      url: endpoint,
+      headers: {},
+      body: '',
+      error: err?.name === 'AbortError' ? `Upload timed out after ${timeoutMs}ms` : (err?.message || 'Multipart upload failed')
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function resolveRedirects(url, options = {}) {
   const res = await httpRequest(url, {
     method: 'GET',

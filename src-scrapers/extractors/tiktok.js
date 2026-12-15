@@ -5,7 +5,41 @@ export function parseTikTokHtml(html, sourceUrl) {
   const rehydration = extractBalancedJson(html, /<script[^>]+id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>/);
   const scope = rehydration?.__DEFAULT_SCOPE__;
   const item = scope?.['webapp.video-detail']?.itemInfo?.itemStruct;
-  if (!item) return null;
+  if (!item) {
+    const userInfo = scope?.['webapp.user-detail']?.userInfo;
+    const u = userInfo?.user;
+    if (!u) return null;
+    const nick = u.nickname || u.uniqueId || 'TikTok Creator';
+    const uid = u.uniqueId || '';
+    const avatar = u.avatarLarger || u.avatarMedium || u.avatarThumb || '';
+    const stats = userInfo.stats || {};
+    const bio = u.signature || '';
+    const summary = [
+      bio,
+      stats.followerCount ? `${stats.followerCount} followers` : '',
+      stats.videoCount ? `${stats.videoCount} videos` : ''
+    ].filter(Boolean).join(' · ');
+    return buildMediaResult({
+      engine: 'tiktok_profile_ssr',
+      platform: 'TikTok',
+      platformKey: 'tiktok',
+      contentType: 'profile',
+      title: uid ? `${nick} (@${uid})` : nick,
+      author: nick,
+      authorHandle: uid ? `@${uid}` : '',
+      caption: summary,
+      thumbnail: avatar,
+      stats: {
+        followers: stats.followerCount || 0,
+        following: stats.followingCount || 0,
+        likes: stats.heartCount || 0,
+        videos: stats.videoCount || 0
+      },
+      items: avatar ? [{ index: 0, type: 'image', url: avatar, thumbnail: avatar, ext: 'jpg', title: `${nick} Avatar` }] : [],
+      formats: avatar ? [{ id: 'tt_avatar', label: 'Profile Avatar (HD)', ext: 'jpg', quality: 'Original', url: avatar, hasVideo: false, hasAudio: false }] : [],
+      sourceUrl
+    });
+  }
 
   const author = item.author?.nickname || item.author?.uniqueId || 'TikTok Creator';
   const authorHandle = item.author?.uniqueId ? `@${item.author.uniqueId}` : '';

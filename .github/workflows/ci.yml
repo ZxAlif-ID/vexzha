@@ -85,31 +85,34 @@ jobs:
           pnpm install --frozen-lockfile || pnpm install
           npx cap sync android
 
-      - name: Build R8 ABI-split Release APKs
+      - name: Build Universal R8 Release APK
         run: |
           gradle -p android assembleRelease --stacktrace
           ls -lh android/app/build/outputs/apk/release/*.apk
 
-      - name: Enforce hard < 5 MB APK ceiling
+      - name: Enforce universal-only & < 5 MB APK ceiling
         run: |
           python3 - <<'EOF'
+          import json
           from pathlib import Path
+          version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
           apks = list(Path("android/app/build/outputs/apk/release").glob("*.apk"))
-          if not apks:
-              raise SystemExit("ERROR: No release APKs produced")
+          expected_name = f"vexzha-v{version}-universal.apk"
+          if len(apks) != 1 or apks[0].name != expected_name:
+              raise SystemExit(f"ERROR: Expected single {expected_name}, got {[a.name for a in apks]}")
           limit = 5 * 1024 * 1024
-          for apk in apks:
-              sz = apk.stat().st_size
-              print(f"{apk.name}: {sz:,} bytes ({sz / (1024 * 1024):.2f} MB)")
-              if sz >= limit:
-                  raise SystemExit(f"FAIL: {apk.name} exceeds 5.00 MB hard ceiling ({sz} >= {limit})")
+          apk = apks[0]
+          sz = apk.stat().st_size
+          print(f"{apk.name}: {sz:,} bytes ({sz / (1024 * 1024):.2f} MB)")
+          if sz >= limit:
+              raise SystemExit(f"FAIL: {apk.name} exceeds 5.00 MB hard ceiling ({sz} >= {limit})")
           EOF
 
-      - name: Upload Android Release Split APKs
+      - name: Upload Android Release Universal APK
         uses: actions/upload-artifact@v4
         with:
-          name: vexzha-android-apks
-          path: android/app/build/outputs/apk/release/*.apk
+          name: vexzha-android-apk
+          path: android/app/build/outputs/apk/release/vexzha-v*-universal.apk
           retention-days: 14
 
   build-ios-ipa:

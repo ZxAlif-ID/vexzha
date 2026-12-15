@@ -12,9 +12,44 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Locale;
 
 public final class MediaPaths {
     private MediaPaths() {}
+
+    public static final class SavedResult {
+        public final Uri uri;
+        public final long bytes;
+        public final String filename;
+
+        public SavedResult(Uri uri, long bytes, String filename) {
+            this.uri = uri;
+            this.bytes = bytes;
+            this.filename = filename;
+        }
+    }
+
+    public static String inferMime(String filename, String headerMime) {
+        if (headerMime != null) {
+            String clean = headerMime.split(";", 2)[0].trim().toLowerCase(Locale.US);
+            if (!clean.isEmpty() && !"application/octet-stream".equals(clean)) {
+                return clean;
+            }
+        }
+        String low = filename != null ? filename.toLowerCase(Locale.US) : "";
+        if (low.endsWith(".png")) return "image/png";
+        if (low.endsWith(".jpg") || low.endsWith(".jpeg")) return "image/jpeg";
+        if (low.endsWith(".webp")) return "image/webp";
+        if (low.endsWith(".gif")) return "image/gif";
+        if (low.endsWith(".mp4") || low.endsWith(".m4v")) return "video/mp4";
+        if (low.endsWith(".webm")) return "video/webm";
+        if (low.endsWith(".m4a")) return "audio/mp4";
+        if (low.endsWith(".mp3")) return "audio/mpeg";
+        if (low.endsWith(".wav")) return "audio/wav";
+        if (low.endsWith(".pdf")) return "application/pdf";
+        if (low.endsWith(".txt")) return "text/plain";
+        return "application/octet-stream";
+    }
 
     public static String sanitizeFilename(String raw, String fallback) {
         if (raw == null) return fallback;
@@ -45,10 +80,11 @@ public final class MediaPaths {
 
     public static Uri writeBytesToDownloads(Context ctx, String filename, String mime, byte[] data) throws IOException {
         String safeName = sanitizeFilename(filename, "vexzha_file");
+        String resolvedMime = inferMime(safeName, mime);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
-            cv.put(MediaStore.Downloads.MIME_TYPE, mime);
+            cv.put(MediaStore.Downloads.MIME_TYPE, resolvedMime);
             cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Vexzha");
             Uri uri = ctx.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
             if (uri == null) throw new IOException("MediaStore insert failed");
@@ -70,19 +106,20 @@ public final class MediaPaths {
             if (!tmp.renameTo(outFile)) {
                 throw new IOException("Atomic rename failed");
             }
-            MediaScannerConnection.scanFile(ctx, new String[]{outFile.getAbsolutePath()}, new String[]{mime}, null);
+            MediaScannerConnection.scanFile(ctx, new String[]{outFile.getAbsolutePath()}, new String[]{resolvedMime}, null);
             return Uri.fromFile(outFile);
         }
     }
 
-    public static long copyStreamToDownloads(Context ctx, String filename, String mime, InputStream in) throws IOException {
+    public static SavedResult copyStreamToDownloadsWithUri(Context ctx, String filename, String mime, InputStream in) throws IOException {
         String safeName = sanitizeFilename(filename, "vexzha_media");
+        String resolvedMime = inferMime(safeName, mime);
         byte[] buf = new byte[32768];
         long total = 0;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
-            cv.put(MediaStore.Downloads.MIME_TYPE, mime);
+            cv.put(MediaStore.Downloads.MIME_TYPE, resolvedMime);
             cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Vexzha");
             Uri uri = ctx.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
             if (uri == null) throw new IOException("MediaStore insert failed");
@@ -94,7 +131,7 @@ public final class MediaPaths {
                     total += n;
                 }
             }
-            return total;
+            return new SavedResult(uri, total, safeName);
         } else {
             File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Vexzha");
             if (!dir.exists() && !dir.mkdirs()) {
@@ -112,8 +149,12 @@ public final class MediaPaths {
             if (!tmp.renameTo(outFile)) {
                 throw new IOException("Atomic rename failed");
             }
-            MediaScannerConnection.scanFile(ctx, new String[]{outFile.getAbsolutePath()}, new String[]{mime}, null);
-            return total;
+            MediaScannerConnection.scanFile(ctx, new String[]{outFile.getAbsolutePath()}, new String[]{resolvedMime}, null);
+            return new SavedResult(Uri.fromFile(outFile), total, outFile.getName());
         }
+    }
+
+    public static long copyStreamToDownloads(Context ctx, String filename, String mime, InputStream in) throws IOException {
+        return copyStreamToDownloadsWithUri(ctx, filename, mime, in).bytes;
     }
 }

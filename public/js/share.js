@@ -21,26 +21,38 @@ async function initShare() {
   const sharedUrl = params.get('url') || globalThis.VexzhaShare?.getSharedUrl?.() || '';
   if (!sharedUrl) {
     urlEl.textContent = 'No URL received.';
+    goBtn.disabled = true;
     return;
   }
   urlEl.textContent = sharedUrl;
   const api = globalThis.VexzhaScrapers;
-  if (!api) return;
+  if (!api) {
+    goBtn.disabled = true;
+    return;
+  }
 
-  const settings = getSettings();
-  extracted = await api.extract(sharedUrl, {
-    allowAdult: settings.showAdult && isAgeConfirmed(),
-    waguriEnabled: Boolean(settings.waguriEnabled && settings.waguriUrl),
-    waguriUrl: settings.waguriUrl,
-    companionUrl: settings.companionUrl,
-    cookies: getCookiesForUrl(sharedUrl)
-  });
+  goBtn.disabled = true;
+  try {
+    const settings = getSettings();
+    extracted = await api.extract(sharedUrl, {
+      allowAdult: settings.showAdult && isAgeConfirmed(),
+      waguriEnabled: Boolean(settings.waguriEnabled && settings.waguriUrl),
+      waguriUrl: settings.waguriUrl,
+      companionUrl: settings.companionUrl,
+      cookies: getCookiesForUrl(sharedUrl)
+    });
+  } catch (err) {
+    titleEl.textContent = err?.message || 'Extraction failed';
+    formatsEl.innerHTML = `<div class="hairline-row tiny">Open main app &amp; use Live Sniffer.</div>`;
+    return;
+  }
 
   if (!extracted?.ok || !extracted.formats?.length) {
     titleEl.textContent = extracted?.error || 'Could not extract directly';
-    formatsEl.innerHTML = `<div class="hairline-row tiny">${escapeHtml(extracted?.platform || 'Web')} · Open main app & use Live Sniffer.</div>`;
+    formatsEl.innerHTML = `<div class="hairline-row tiny">${escapeHtml(extracted?.platform || 'Web')} · Open main app &amp; use Live Sniffer.</div>`;
     return;
   }
+  goBtn.disabled = false;
 
   titleEl.textContent = `${extracted.platform} Ready`;
   renameEl.value = `${extracted.title || 'vexzha_media'}.${extracted.formats[0].ext || 'mp4'}`;
@@ -69,21 +81,27 @@ async function initShare() {
 goBtn.addEventListener('click', async () => {
   const fmt = extracted?.formats?.[selectedIdx];
   if (!fmt?.url) return;
-  const filename = renameEl.value.trim() || `vexzha_${Date.now()}.${fmt.ext || 'mp4'}`;
-  const settings = getSettings();
-  await nativeDownloadUrl(fmt.url, filename, fmt.headers || extracted.headers || {}, settings.storageFolder);
-  const entry = {
-    title: extracted.title || filename,
-    url: extracted.sourceUrl,
-    platform: extracted.platform,
-    filename,
-    category: fmt.hasVideo ? 'video' : (fmt.hasAudio ? 'audio' : 'image'),
-    isAdult: Boolean(extracted.isAdult),
-    status: 'done'
-  };
-  addHistoryEntry(entry);
-  addGalleryItem({ ...entry, url: fmt.url });
-  globalThis.VexzhaShare?.closeShare?.();
+  goBtn.disabled = true;
+  try {
+    const filename = renameEl.value.trim() || `vexzha_${Date.now()}.${fmt.ext || 'mp4'}`;
+    const settings = getSettings();
+    await nativeDownloadUrl(fmt.url, filename, fmt.headers || extracted.headers || {}, settings.storageFolder);
+    const entry = {
+      title: extracted.title || filename,
+      url: extracted.sourceUrl,
+      platform: extracted.platform,
+      filename,
+      category: fmt.hasVideo ? 'video' : (fmt.hasAudio ? 'audio' : 'image'),
+      isAdult: Boolean(extracted.isAdult),
+      status: 'done'
+    };
+    addHistoryEntry(entry);
+    addGalleryItem({ ...entry, url: fmt.url, thumbnail: entry.category === 'image' ? fmt.url : (extracted.thumbnail || '') });
+    globalThis.VexzhaShare?.closeShare?.();
+  } catch (err) {
+    titleEl.textContent = err?.message || 'Download failed';
+    goBtn.disabled = false;
+  }
 });
 
 initShare();

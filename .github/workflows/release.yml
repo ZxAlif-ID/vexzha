@@ -81,8 +81,9 @@ jobs:
           npm run audit:size
           npx cap sync android
 
-      - name: Build R8 Split Release APKs
+      - name: Build Universal R8 Release APK
         env:
+          VERSION: ${{ needs.meta.outputs.version }}
           PRERELEASE: ${{ needs.meta.outputs.prerelease }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -106,19 +107,25 @@ jobs:
             exit 1
           fi
 
-          for apk in android/app/build/outputs/apk/release/*.apk; do
-            sz=$(stat -c%s "$apk")
-            if [ "$sz" -ge 5242880 ]; then
-              echo "::error::$apk exceeds 5 MB cap ($sz bytes)"
-              exit 1
-            fi
-            cp "$apk" release-assets/
-          done
+          EXPECTED="android/app/build/outputs/apk/release/vexzha-v${VERSION}-universal.apk"
+          APK_COUNT=$(ls -1 android/app/build/outputs/apk/release/*.apk | wc -l)
+          if [ "$APK_COUNT" -ne 1 ] || [ ! -f "$EXPECTED" ]; then
+            echo "::error::Expected single universal APK ($EXPECTED), found:"
+            ls -la android/app/build/outputs/apk/release/
+            exit 1
+          fi
+
+          sz=$(stat -c%s "$EXPECTED")
+          if [ "$sz" -ge 5242880 ]; then
+            echo "::error::$EXPECTED exceeds 5 MB cap ($sz bytes)"
+            exit 1
+          fi
+          cp "$EXPECTED" release-assets/
 
       - uses: actions/upload-artifact@v4
         with:
           name: release-android-assets
-          path: release-assets/*.apk
+          path: release-assets/vexzha-v*-universal.apk
 
   build-ios:
     needs: meta

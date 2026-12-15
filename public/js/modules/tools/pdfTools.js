@@ -1,6 +1,6 @@
 import { formatBytes } from '../../utils/filename.js';
 import { buildPdfFromImages, buildPdfFromJpegs } from '../../utils/pdfWriter.js';
-import { getVexzhaMedia, saveBytesToDevice } from '../../bridge/nativeBridge.js';
+import { bytesToBase64, getVexzhaMedia, saveBytesToDevice } from '../../bridge/nativeBridge.js';
 
 export function extractJpegFramesFromPdfBytes(pdfBytes) {
   const frames = [];
@@ -38,17 +38,25 @@ export function renderPdfTool(toolId, container, toast) {
       </div>
     `;
 
-    container.querySelector('#t-i2p-run').addEventListener('click', async () => {
+    container.querySelector('#t-i2p-run').addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
       const files = [...(container.querySelector('#t-i2p-files').files || [])];
       if (!files.length) return toast('Pick at least one image.', 'error');
-      const frames = [];
-      for (const f of files) {
-        frames.push({ bytes: new Uint8Array(await f.arrayBuffer()) });
+      btn.disabled = true;
+      try {
+        const frames = [];
+        for (const f of files) {
+          frames.push({ bytes: new Uint8Array(await f.arrayBuffer()) });
+        }
+        const preset = container.querySelector('#t-i2p-preset').value;
+        const pdfBytes = await buildPdfFromImages(frames, { preset });
+        await saveBytesToDevice(pdfBytes, `vexzha_pack_${frames.length}p.pdf`, 'application/pdf');
+        toast(`Created PDF (${frames.length} pages, ${formatBytes(pdfBytes.length)})`);
+      } catch (err) {
+        toast(err?.message || 'PDF creation failed.', 'error');
+      } finally {
+        btn.disabled = false;
       }
-      const preset = container.querySelector('#t-i2p-preset').value;
-      const pdfBytes = await buildPdfFromImages(frames, { preset });
-      await saveBytesToDevice(pdfBytes, `vexzha_pack_${frames.length}p.pdf`, 'application/pdf');
-      toast(`Created PDF (${frames.length} pages, ${formatBytes(pdfBytes.length)})`);
     });
     return;
   }
@@ -73,37 +81,52 @@ export function renderPdfTool(toolId, container, toast) {
       </div>
     `;
 
-    container.querySelector('#t-pc-run').addEventListener('click', async () => {
+    container.querySelector('#t-pc-run').addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
       const file = container.querySelector('#t-pc-file').files?.[0];
       if (!file) return toast('Select a PDF first.', 'error');
-      const q = Number(container.querySelector('#t-pc-preset').value) || 0.6;
-      const raw = new Uint8Array(await file.arrayBuffer());
-      const nativeMedia = getVexzhaMedia();
-      if (nativeMedia?.compressPdf && file.path) {
-        const out = await nativeMedia.compressPdf({ path: file.path, quality: Math.round(q * 100) });
-        if (out?.ok) {
-          container.querySelector('#t-pc-stat').textContent = `Compressed cleanly: ${out.filename}`;
-          return toast('Compressed via native PdfRenderer.');
+      btn.disabled = true;
+      try {
+        const q = Number(container.querySelector('#t-pc-preset').value) || 0.6;
+        const raw = new Uint8Array(await file.arrayBuffer());
+        const nativeMedia = getVexzhaMedia();
+        if (nativeMedia?.compressPdf) {
+          try {
+            const payload = file.path
+              ? { path: file.path, quality: Math.round(q * 100) }
+              : { base64: bytesToBase64(raw), filename: file.name, quality: Math.round(q * 100) };
+            const out = await nativeMedia.compressPdf(payload);
+            if (out?.ok) {
+              container.querySelector('#t-pc-stat').textContent = `Compressed cleanly: ${out.filename}`;
+              toast('Compressed via native PdfRenderer.');
+              return;
+            }
+          } catch {}
         }
-      }
 
-      const rawFrames = extractJpegFramesFromPdfBytes(raw);
-      if (!rawFrames.length) return toast('Vector/text-only PDF requires native Android/iOS build.', 'error');
-      const recompressed = [];
-      for (const frame of rawFrames) {
-        const bmp = await createImageBitmap(new Blob([frame], { type: 'image/jpeg' }));
-        const canvas = document.createElement('canvas');
-        canvas.width = bmp.width;
-        canvas.height = bmp.height;
-        canvas.getContext('2d').drawImage(bmp, 0, 0);
-        bmp.close();
-        const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', q));
-        recompressed.push({ bytes: new Uint8Array(await blob.arrayBuffer()) });
+        const rawFrames = extractJpegFramesFromPdfBytes(raw);
+        if (!rawFrames.length) return toast('Vector/text-only PDF requires native Android/iOS build.', 'error');
+        const recompressed = [];
+        for (const frame of rawFrames) {
+          const bmp = await createImageBitmap(new Blob([frame], { type: 'image/jpeg' }));
+          const canvas = document.createElement('canvas');
+          canvas.width = bmp.width;
+          canvas.height = bmp.height;
+          canvas.getContext('2d').drawImage(bmp, 0, 0);
+          bmp.close();
+          const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', q));
+          if (!blob) throw new Error('JPEG recompression failed.');
+          recompressed.push({ bytes: new Uint8Array(await blob.arrayBuffer()) });
+        }
+        const outPdf = buildPdfFromJpegs(recompressed, { preset: 'fit' });
+        await saveBytesToDevice(outPdf, `${file.name.replace(/\.pdf$/i, '')}_compressed.pdf`, 'application/pdf');
+        container.querySelector('#t-pc-stat').textContent = `${formatBytes(raw.length)} -> ${formatBytes(outPdf.length)}`;
+        toast('Compressed PDF saved.');
+      } catch (err) {
+        toast(err?.message || 'PDF compression failed.', 'error');
+      } finally {
+        btn.disabled = false;
       }
-      const outPdf = buildPdfFromJpegs(recompressed, { preset: 'fit' });
-      await saveBytesToDevice(outPdf, `${file.name.replace(/\.pdf$/i, '')}_compressed.pdf`, 'application/pdf');
-      container.querySelector('#t-pc-stat').textContent = `${formatBytes(raw.length)} -> ${formatBytes(outPdf.length)}`;
-      toast('Compressed PDF saved.');
     });
     return;
   }
@@ -127,26 +150,38 @@ export function renderPdfTool(toolId, container, toast) {
         <div id="t-p2i-out" class="carousel-strip"></div>
       </div>
     `;
-    container.querySelector('#t-p2i-run').addEventListener('click', async () => {
+    container.querySelector('#t-p2i-run').addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
       const file = container.querySelector('#t-p2i-file').files?.[0];
       if (!file) return toast('Select a PDF first.', 'error');
-      const scale = Number(container.querySelector('#t-p2i-scale').value) || 2;
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const nativeMedia = getVexzhaMedia();
-      if (nativeMedia?.renderPdfPages) {
-        const bin = Array.from(bytes, (b) => String.fromCharCode(b)).join('');
-        const res = await nativeMedia.renderPdfPages({ base64: btoa(bin), scale });
-        if (res?.pages?.length) {
-          container.querySelector('#t-p2i-out').innerHTML = res.pages.map((p, i) => `
-            <div class="carousel-thumb"><img src="data:image/png;base64,${p}" alt="Page ${i + 1}"></div>
-          `).join('');
-          return toast(`Rendered ${res.pages.length} pages natively.`);
+      btn.disabled = true;
+      try {
+        const scale = Number(container.querySelector('#t-p2i-scale').value) || 2;
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const nativeMedia = getVexzhaMedia();
+        if (nativeMedia?.renderPdfPages) {
+          try {
+            const res = await nativeMedia.renderPdfPages({ base64: bytesToBase64(bytes), scale });
+            if (res?.pages?.length) {
+              container.querySelector('#t-p2i-out').innerHTML = res.pages.map((p, i) => `
+                <div class="carousel-thumb"><img src="data:image/png;base64,${p}" alt="Page ${i + 1}" decoding="async"></div>
+              `).join('');
+              toast(`Rendered ${res.pages.length} pages natively.`);
+              return;
+            }
+          } catch {}
         }
+        const frames = extractJpegFramesFromPdfBytes(bytes);
+        if (!frames.length) return toast('Open on Android/iOS app to render vector PDF pages natively.', 'error');
+        for (let idx = 0; idx < frames.length; idx++) {
+          await saveBytesToDevice(frames[idx], `page_${idx + 1}.jpg`, 'image/jpeg');
+        }
+        toast(`Saved ${frames.length} extracted pages.`);
+      } catch (err) {
+        toast(err?.message || 'PDF render failed.', 'error');
+      } finally {
+        btn.disabled = false;
       }
-      const frames = extractJpegFramesFromPdfBytes(bytes);
-      if (!frames.length) return toast('Open on Android/iOS app to render vector PDF pages natively.', 'error');
-      frames.forEach((f, idx) => saveBytesToDevice(f, `page_${idx + 1}.jpg`, 'image/jpeg'));
-      toast(`Saved ${frames.length} extracted pages.`);
     });
   }
 }
