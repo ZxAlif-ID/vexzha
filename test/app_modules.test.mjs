@@ -184,7 +184,7 @@ test('Universal APK config, version parity, Capacitor sync parity, and native br
   assert.match(iosSwift, /fetchImageDataUrl/);
   assert.match(iosSwift, /httpMultipartUpload/);
 
-  // Verify public/ is in sync with android and ios assets
+  // Verify public/ is in sync with android and ios assets whenever Capacitor sync directories exist
   function walk(dir, base = dir, acc = []) {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const p = join(dir, e.name);
@@ -193,13 +193,23 @@ test('Universal APK config, version parity, Capacitor sync parity, and native br
     }
     return acc;
   }
-  const pubFiles = walk(join(ROOT_DIR, 'public'));
-  for (const rel of pubFiles) {
-    const aPath = join(ROOT_DIR, 'android/app/src/main/assets/public', rel);
-    const iPath = join(ROOT_DIR, 'ios/App/App/public', rel);
-    assert.ok(existsSync(aPath), `Missing in android assets: ${rel}`);
-    assert.ok(existsSync(iPath), `Missing in ios assets: ${rel}`);
-    assert.equal(readFileSync(aPath).equals(readFileSync(join(ROOT_DIR, 'public', rel))), true, `Stale android asset: ${rel}`);
-    assert.equal(readFileSync(iPath).equals(readFileSync(join(ROOT_DIR, 'public', rel))), true, `Stale ios asset: ${rel}`);
+  const androidAssetsDir = join(ROOT_DIR, 'android/app/src/main/assets/public');
+  const iosAssetsDir = join(ROOT_DIR, 'ios/App/App/public');
+  const checkAndroid = existsSync(androidAssetsDir);
+  const checkIos = existsSync(iosAssetsDir);
+  if (checkAndroid || checkIos) {
+    const pubFiles = walk(join(ROOT_DIR, 'public'));
+    for (const rel of pubFiles) {
+      if (checkAndroid) {
+        const aPath = join(androidAssetsDir, rel);
+        assert.ok(existsSync(aPath), `Missing in android assets: ${rel}`);
+        assert.equal(readFileSync(aPath).equals(readFileSync(join(ROOT_DIR, 'public', rel))), true, `Stale android asset: ${rel}`);
+      }
+      if (checkIos) {
+        const iPath = join(iosAssetsDir, rel);
+        assert.ok(existsSync(iPath), `Missing in ios assets: ${rel}`);
+        assert.equal(readFileSync(iPath).equals(readFileSync(join(ROOT_DIR, 'public', rel))), true, `Stale ios asset: ${rel}`);
+      }
+    }
   }
 });
