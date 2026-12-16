@@ -1,6 +1,9 @@
 package com.vexzha.app;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.media.MediaMetadataRetriever;
@@ -11,6 +14,7 @@ import android.util.Base64;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import androidx.activity.result.ActivityResult;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -140,6 +144,116 @@ public class VexzhaNativePlugin extends Plugin {
         out.put("left", MainActivity.safeLeftDp);
         out.put("right", MainActivity.safeRightDp);
         call.resolve(out);
+    }
+
+    @PluginMethod
+    public void readClipboard(PluginCall call) {
+        Activity act = getActivity();
+        if (act == null) {
+            JSObject out = new JSObject();
+            out.put("text", "");
+            call.resolve(out);
+            return;
+        }
+        act.runOnUiThread(() -> {
+            String text = "";
+            try {
+                ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null && cm.hasPrimaryClip()) {
+                    ClipData clip = cm.getPrimaryClip();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        CharSequence seq = clip.getItemAt(0).coerceToText(act);
+                        if (seq != null) text = seq.toString();
+                    }
+                }
+            } catch (Exception ignored) {}
+            JSObject out = new JSObject();
+            out.put("text", text);
+            call.resolve(out);
+        });
+    }
+
+    @PluginMethod
+    public void writeClipboard(PluginCall call) {
+        String text = call.getString("text", "");
+        Activity act = getActivity();
+        if (act == null) {
+            call.reject("Activity unavailable");
+            return;
+        }
+        act.runOnUiThread(() -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("Vexzha", text));
+                }
+                JSObject out = new JSObject();
+                out.put("ok", true);
+                call.resolve(out);
+            } catch (Exception e) {
+                call.reject("Clipboard write failed: " + e.getMessage());
+            }
+        });
+    }
+
+    private Uri resolveShareableUri(String rawUri) {
+        if (rawUri == null || rawUri.trim().isEmpty()) return null;
+        String clean = rawUri.trim();
+        if (clean.startsWith("content://")) {
+            return Uri.parse(clean);
+        }
+        String path = clean.startsWith("file://") ? Uri.parse(clean).getPath() : clean;
+        if (path == null || path.isEmpty()) return null;
+        File f = new File(path);
+        return FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", f);
+    }
+
+    @PluginMethod
+    public void openFile(PluginCall call) {
+        String uriStr = call.getString("uri", "");
+        String mime = call.getString("mime", "*/*");
+        try {
+            Uri uri = resolveShareableUri(uriStr);
+            if (uri == null) {
+                call.reject("Invalid file uri");
+                return;
+            }
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, (mime == null || mime.isEmpty()) ? "*/*" : mime);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            JSObject out = new JSObject();
+            out.put("ok", true);
+            call.resolve(out);
+        } catch (Exception e) {
+            call.reject("Cannot open file: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void shareFile(PluginCall call) {
+        String uriStr = call.getString("uri", "");
+        String mime = call.getString("mime", "*/*");
+        String title = call.getString("title", "Share Media");
+        try {
+            Uri uri = resolveShareableUri(uriStr);
+            if (uri == null) {
+                call.reject("Invalid file uri");
+                return;
+            }
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType((mime == null || mime.isEmpty()) ? "*/*" : mime);
+            share.putExtra(Intent.EXTRA_STREAM, uri);
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(share, title);
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(chooser);
+            JSObject out = new JSObject();
+            out.put("ok", true);
+            call.resolve(out);
+        } catch (Exception e) {
+            call.reject("Cannot share file: " + e.getMessage());
+        }
     }
 
     @PluginMethod
@@ -373,11 +487,14 @@ public class VexzhaNativePlugin extends Plugin {
         String url = call.getString("url", "");
         String filename = call.getString("filename", "vexzha_media.mp4");
         String mime = call.getString("mime", "application/octet-stream");
+        String taskId = call.getString("taskId", String.valueOf(System.nanoTime()));
+        boolean saveToPhotos = call.getBoolean("saveToPhotos", true);
         JSObject headersObj = call.getObject("headers", new JSObject());
         if (url.isEmpty()) {
             call.reject("url is required");
             return;
         }
+        int notifId = 5000 + Math.abs(taskId.hashCode() % 4000);
 
         executor.execute(() -> {
             try {
@@ -387,31 +504,74 @@ public class VexzhaNativePlugin extends Plugin {
                 while (keys.hasNext()) {
                     String k = keys.next();
                     String v = headersObj.getString(k);
-                    if (v != null) {
+                    if (v != null && !v.isEmpty()) {
                         rb.header(k, v);
                         if ("user-agent".equalsIgnoreCase(k)) hasUa = true;
                     }
                 }
                 if (!hasUa) rb.header("User-Agent", DEFAULT_MOBILE_UA);
 
+                VexzhaNotifications.showProgress(getContext(), notifId, "Downloading " + filename, "Connecting...", 0);
+
                 try (Response resp = http.newCall(rb.build()).execute()) {
                     if (!resp.isSuccessful() || resp.body() == null) {
+                        VexzhaNotifications.cancel(getContext(), notifId);
+                        VexzhaNotifications.showFailed(getContext(), notifId, filename, "HTTP " + resp.code());
                         call.reject("Download HTTP " + resp.code());
                         return;
                     }
                     String resolvedMime = MediaPaths.inferMime(filename, resp.header("Content-Type", mime));
-                    MediaPaths.SavedResult saved = MediaPaths.copyStreamToDownloadsWithUri(
-                        getContext(), filename, resolvedMime, resp.body().byteStream()
+                    long totalBytes = resp.body().contentLength();
+                    final long startMs = System.currentTimeMillis();
+                    final long[] lastEmitMs = {0L};
+
+                    MediaPaths.SavedResult saved = MediaPaths.copyStreamWithProgress(
+                        getContext(),
+                        filename,
+                        resolvedMime,
+                        resp.body().byteStream(),
+                        totalBytes,
+                        saveToPhotos,
+                        (loaded, total) -> {
+                            long now = System.currentTimeMillis();
+                            if (now - lastEmitMs[0] < 200L) return;
+                            lastEmitMs[0] = now;
+                            int pct = total > 0 ? (int) Math.min(99L, Math.round((loaded * 100.0) / total)) : 35;
+                            double sec = Math.max(0.1, (now - startMs) / 1000.0);
+                            double speedBps = loaded / sec;
+                            JSObject prog = new JSObject();
+                            prog.put("taskId", taskId);
+                            prog.put("loaded", loaded);
+                            prog.put("total", Math.max(0L, total));
+                            prog.put("percent", pct);
+                            prog.put("speedBps", Math.round(speedBps));
+                            notifyListeners("downloadProgress", prog);
+                            VexzhaNotifications.showProgress(
+                                getContext(),
+                                notifId,
+                                "Downloading " + filename,
+                                (total > 0 ? pct + "%" : (loaded / 1024) + " KB"),
+                                pct
+                            );
+                        }
                     );
+
+                    VexzhaNotifications.cancel(getContext(), notifId);
+                    VexzhaNotifications.showComplete(getContext(), notifId, saved.filename, saved.displayPath, saved.uri, saved.mime);
+
                     JSObject out = new JSObject();
                     out.put("ok", true);
                     out.put("bytes", saved.bytes);
                     out.put("filename", saved.filename);
                     out.put("uri", saved.uri.toString());
                     out.put("path", saved.uri.toString());
+                    out.put("displayPath", saved.displayPath);
+                    out.put("mime", saved.mime);
                     call.resolve(out);
                 }
             } catch (Exception e) {
+                VexzhaNotifications.cancel(getContext(), notifId);
+                VexzhaNotifications.showFailed(getContext(), notifId, filename, e.getMessage());
                 call.reject("Download failed: " + e.getMessage());
             }
         });
@@ -422,6 +582,8 @@ public class VexzhaNativePlugin extends Plugin {
         String filename = call.getString("filename", "vexzha_file.bin");
         String mime = call.getString("mime", "application/octet-stream");
         String b64 = call.getString("base64", "");
+        boolean saveToPhotos = call.getBoolean("saveToPhotos", true);
+        boolean notify = call.getBoolean("notify", true);
         executor.execute(() -> {
             try {
                 String cleanB64 = b64;
@@ -430,11 +592,18 @@ public class VexzhaNativePlugin extends Plugin {
                     cleanB64 = cleanB64.substring(commaIdx + 1);
                 }
                 byte[] data = Base64.decode(cleanB64, Base64.DEFAULT);
-                Uri uri = MediaPaths.writeBytesToDownloads(getContext(), filename, mime, data);
+                MediaPaths.SavedResult saved = MediaPaths.writeBytesWithResult(getContext(), filename, mime, data, saveToPhotos);
+                if (notify) {
+                    int notifId = 6000 + Math.abs(saved.filename.hashCode() % 3000);
+                    VexzhaNotifications.showComplete(getContext(), notifId, saved.filename, saved.displayPath, saved.uri, saved.mime);
+                }
                 JSObject out = new JSObject();
                 out.put("ok", true);
-                out.put("uri", uri.toString());
-                out.put("path", uri.toString());
+                out.put("uri", saved.uri.toString());
+                out.put("path", saved.uri.toString());
+                out.put("displayPath", saved.displayPath);
+                out.put("filename", saved.filename);
+                out.put("mime", saved.mime);
                 out.put("bytes", data.length);
                 call.resolve(out);
             } catch (Exception e) {

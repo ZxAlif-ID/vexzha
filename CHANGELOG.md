@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0-alpha.3] - 2026-12-16
+
+### Added
+
+- **TikTok Profile Intelligence API (`lookupTikTokProfile`):** Direct `tikuserfinder.com` resolver with automatic IP rotation/rate-limit backoff + TikTok SSR (`webapp.user-detail`) fallback, rendering a 4-stat creator card (`Followers / Following / Likes / Videos`), verified/private badges, HD avatar download, bio copy, and 1-tap `Sniff Videos` launch from both Home and Tools.
+- **Native Android Completion Notifications & Exact Save Paths (`MediaPaths` + `VexzhaNotifications`):** Dedicated ongoing progress channel (`IMPORTANCE_LOW`) and completion/error channel (`IMPORTANCE_DEFAULT`), `POST_NOTIFICATIONS` runtime prompt on Android 13+, direct `Pictures/Vexzha/`, `Movies/Vexzha/`, and `Download/Vexzha/` storage routing, plus in-app actionable `Saved` cards and `Open File` / `Share` / `View Library` buttons via Android `FileProvider` and `ContentResolver`.
+- **Upgraded Live WebView Sniffer (`VexzhaSnifferActivity`):** Editable URL bar + `Go` navigation, `fetch`/`XHR` hook injection, stream list dialog chooser when multiple streams are captured, and modern CDN stream detection (`mime_type=video`, `/video/tos/`, `videoplayback`, `video.twimg.com`, `bilivideo.`).
+- **Home Omni Downloader & Studio UX:** Interactive `72+` Omni Platform strip, recent activity rows, inline `Clear URL` button, always-visible Clipboard Banner (`extractFirstUrlFromText`), live per-row download progress buttons (`Queued` -> `%` -> `Open ✓`), styled `.vx-file-drop` file pickers across all studio tools, image downscale-before-upload in Origin Lens, and Library tab dot indicator.
+
+### Fixed
+
+- **Origin Lens Ephemeral Upload Speed:** Switched `uploadEphemeralImage()` to parallel-first `qu.ax` + `freeimage.host` + `pomf2.lain.la` + `tmpfiles.org` + `litterbox.catbox.moe`, eliminating double uploads in `inspectMediaOrigin()` and rendering all 7 direct visual search URLs immediately before slower DB lookups settle.
+- **Live Clipboard Auto-Detection on App Resume:** Added `MainActivity.onWindowFocusChanged` (`vexzhaWindowFocus`), `visibilitychange`, `focus`, and native Android `VexzhaNative.readClipboard()` / `writeClipboard()` so copied links refresh immediately without restarting or leaving the app.
+- **TikTok Video/Carousel & YouTube InnerTube Reliability:** Routed TikTok videos through `POST tikwm.com/api/` + `POST tiktokio.com/api-tik/html` + SSR HTML, upgraded YouTube `ANDROID_VR` client headers for full direct format resolution, resolved `Capacitor.Plugins.VexzhaNative` fallback in `httpRequest()`, and fixed Video Compressor / FPS Converter progress & muted autoplay fallback instead of silently remuxing without re-encoding.
+
 ## [0.2.0-alpha.2] - 2026-12-16
 
 ### Added

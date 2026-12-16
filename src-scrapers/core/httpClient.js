@@ -86,11 +86,17 @@ export function sniffMediaType(bytes, contentType = '') {
 export async function httpRequest(url, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
   const timeoutMs = options.timeoutMs || 15000;
-  const headers = {
+  const rawHeaders = {
     'User-Agent': options.mobile ? MOBILE_USER_AGENT : DEFAULT_USER_AGENT,
     'Accept-Language': 'en-US,en;q=0.9',
     ...(options.headers || {})
   };
+  const headers = {};
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    if (v !== undefined && v !== null && String(v) !== '') {
+      headers[k] = String(v);
+    }
+  }
 
   if (typeof options.transport === 'function') {
     try {
@@ -108,9 +114,12 @@ export async function httpRequest(url, options = {}) {
   }
 
   // Capacitor Android native OkHttp bridge (bypasses WebView CORS & shares host CookieJar)
-  if (typeof globalThis !== 'undefined' && globalThis.VexzhaNative && typeof globalThis.VexzhaNative.httpRequest === 'function') {
+  const androidNative = typeof globalThis !== 'undefined' && globalThis.VexzhaNative?.httpRequest
+    ? globalThis.VexzhaNative
+    : globalThis.Capacitor?.Plugins?.VexzhaNative;
+  if (androidNative && typeof androidNative.httpRequest === 'function') {
     try {
-      const res = await globalThis.VexzhaNative.httpRequest({
+      const res = await androidNative.httpRequest({
         url,
         method,
         headers,

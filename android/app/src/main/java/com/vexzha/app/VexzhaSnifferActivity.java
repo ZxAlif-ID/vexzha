@@ -1,8 +1,10 @@
 package com.vexzha.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,6 +20,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
@@ -35,22 +38,47 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
         "adservice.google.com", "analytics.tiktok.com", "popads.net", "exoclick.com"
     };
 
+    private static final String HOOK_JS = "(function(){"
+        + "if(window.__vxSniffInstalled)return;window.__vxSniffInstalled=true;"
+        + "function push(u){try{if(u&&typeof u==='string'&&u.indexOf('http')===0&&window.VexzhaSnifferHook){window.VexzhaSnifferHook.reportUrl(u);}}catch(e){}}"
+        + "var oFetch=window.fetch;if(oFetch){window.fetch=function(res){push(typeof res==='string'?res:(res&&res.url));return oFetch.apply(this,arguments);};}"
+        + "var oOpen=XMLHttpRequest&&XMLHttpRequest.prototype.open;if(oOpen){XMLHttpRequest.prototype.open=function(m,u){push(u);return oOpen.apply(this,arguments);};}"
+        + "function scan(){var r=[];document.querySelectorAll('video,audio,source').forEach(function(e){"
+        + "if(e.src&&e.src.indexOf('http')===0)r.push(e.src);"
+        + "if(e.currentSrc&&e.currentSrc.indexOf('http')===0)r.push(e.currentSrc);"
+        + "});if(window.performance&&performance.getEntriesByType){performance.getEntriesByType('resource').forEach(function(it){r.push(it.name);});}"
+        + "if(window.VexzhaSnifferHook&&r.length)window.VexzhaSnifferHook.report(JSON.stringify(r));}"
+        + "scan();setInterval(scan,1600);})();";
+
     private final Set<String> captured = new LinkedHashSet<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView webView;
-    private TextView countBadge;
-    private Button saveLatestBtn;
+    private EditText urlBar;
+    private Button pickBtn;
 
     private final Runnable domScanTask = new Runnable() {
         @Override
         public void run() {
             if (webView != null) {
-                String js = "(function(){var r=[];document.querySelectorAll('video,audio,source').forEach(function(e){if(e.src&&e.src.indexOf('http')===0)r.push(e.src);if(e.currentSrc&&e.currentSrc.indexOf('http')===0)r.push(e.currentSrc);});if(window.performance&&performance.getEntriesByType){performance.getEntriesByType('resource').forEach(function(it){if(/\\.(mp4|m3u8|mpd|m4a)(\\?|$)/i.test(it.name))r.push(it.name);});}if(window.VexzhaSnifferHook)window.VexzhaSnifferHook.report(JSON.stringify(r));})();";
-                webView.evaluateJavascript(js, null);
+                webView.evaluateJavascript(HOOK_JS, null);
             }
-            handler.postDelayed(this, 1600);
+            handler.postDelayed(this, 1800);
         }
     };
+
+    private Button makePillButton(String text, int bgHex, int fgHex) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextColor(fgHex);
+        b.setPadding(28, 12, 28, 12);
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(bgHex);
+        gd.setCornerRadius(999f);
+        gd.setStroke(2, Color.parseColor("#2D2C29"));
+        b.setBackground(gd);
+        return b;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -70,34 +98,47 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setPadding(24, 20, 24, 16);
+        top.setPadding(20, 14, 20, 14);
         top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setBackgroundColor(Color.parseColor("#181816"));
 
-        Button closeBtn = new Button(this);
-        closeBtn.setText("Close");
+        Button closeBtn = makePillButton("Close", Color.parseColor("#222220"), Color.parseColor("#F4F2EC"));
         closeBtn.setOnClickListener(v -> finish());
 
-        countBadge = new TextView(this);
-        countBadge.setText("0 streams");
-        countBadge.setTextColor(Color.parseColor("#F4F2EC"));
-        countBadge.setPadding(24, 0, 24, 0);
+        urlBar = new EditText(this);
+        urlBar.setSingleLine(true);
+        urlBar.setTextColor(Color.parseColor("#F4F2EC"));
+        urlBar.setHintTextColor(Color.parseColor("#7C7870"));
+        urlBar.setHint("https://...");
+        urlBar.setTextSize(13f);
+        urlBar.setPadding(20, 10, 20, 10);
+        GradientDrawable urlBg = new GradientDrawable();
+        urlBg.setColor(Color.parseColor("#10100F"));
+        urlBg.setCornerRadius(16f);
+        urlBg.setStroke(2, Color.parseColor("#2D2C29"));
+        urlBar.setBackground(urlBg);
+        LinearLayout.LayoutParams urlLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        urlLp.setMargins(12, 0, 12, 0);
 
-        saveLatestBtn = new Button(this);
-        saveLatestBtn.setText("Pick Latest");
-        saveLatestBtn.setEnabled(false);
-        saveLatestBtn.setOnClickListener(v -> {
-            List<String> list = new ArrayList<>(captured);
-            if (!list.isEmpty()) {
-                Intent data = new Intent();
-                data.putExtra("streamUrl", list.get(list.size() - 1));
-                setResult(Activity.RESULT_OK, data);
-                finish();
+        Button goBtn = makePillButton("Go", Color.parseColor("#222220"), Color.parseColor("#F4F2EC"));
+        goBtn.setOnClickListener(v -> {
+            String raw = urlBar.getText().toString().trim();
+            if (!raw.isEmpty()) {
+                if (!raw.startsWith("http://") && !raw.startsWith("https://")) raw = "https://" + raw;
+                webView.loadUrl(raw);
             }
         });
 
+        pickBtn = makePillButton("0 streams", Color.parseColor("#222220"), Color.parseColor("#A19D94"));
+        pickBtn.setEnabled(false);
+        LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pickLp.setMargins(10, 0, 0, 0);
+        pickBtn.setOnClickListener(v -> showCapturedChooser());
+
         top.addView(closeBtn);
-        top.addView(countBadge);
-        top.addView(saveLatestBtn);
+        top.addView(urlBar, urlLp);
+        top.addView(goBtn);
+        top.addView(pickBtn, pickLp);
         root.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         webView = new WebView(this);
@@ -114,6 +155,20 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
         webView.addJavascriptInterface(new SnifferJsBridge(), "VexzhaSnifferHook");
         webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                if (url != null) urlBar.setText(url);
+                view.evaluateJavascript(HOOK_JS, null);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                if (url != null) urlBar.setText(url);
+                view.evaluateJavascript(HOOK_JS, null);
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
@@ -144,8 +199,36 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
         ViewCompat.requestApplyInsets(root);
 
         String target = getIntent() != null ? getIntent().getStringExtra("url") : "https://";
-        webView.loadUrl(target != null && !target.trim().isEmpty() ? target.trim() : "https://");
-        handler.postDelayed(domScanTask, 1500);
+        String initial = target != null && !target.trim().isEmpty() ? target.trim() : "https://";
+        urlBar.setText(initial);
+        webView.loadUrl(initial);
+        handler.postDelayed(domScanTask, 1200);
+    }
+
+    private void showCapturedChooser() {
+        List<String> list = new ArrayList<>(captured);
+        if (list.isEmpty()) return;
+        if (list.size() == 1) {
+            returnStreamUrl(list.get(0));
+            return;
+        }
+        String[] labels = new String[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            String u = list.get(list.size() - 1 - i);
+            labels[i] = u.length() > 86 ? u.substring(0, 86) + "..." : u;
+        }
+        new AlertDialog.Builder(this)
+            .setTitle("Captured Streams (" + list.size() + ")")
+            .setItems(labels, (dlg, idx) -> returnStreamUrl(list.get(list.size() - 1 - idx)))
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    private void returnStreamUrl(String streamUrl) {
+        Intent data = new Intent();
+        data.putExtra("streamUrl", streamUrl);
+        setResult(Activity.RESULT_OK, data);
+        finish();
     }
 
     private boolean isBlockedAd(String url) {
@@ -161,16 +244,36 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
     }
 
     private boolean looksLikeMediaStream(String url) {
+        if (url == null || url.isEmpty()) return false;
         String low = url.toLowerCase();
-        if (low.contains(".ts?") || low.endsWith(".ts") || low.contains(".m4s")) return false;
-        return low.contains(".mp4") || low.contains(".m3u8") || low.contains(".mpd") || low.contains(".m4a") || low.contains(".webm");
+        if (low.contains(".ts?") || low.endsWith(".ts") || low.contains(".m4s") || low.endsWith(".vtt")) return false;
+        return low.contains(".mp4")
+            || low.contains(".m3u8")
+            || low.contains(".mpd")
+            || low.contains(".m4a")
+            || low.contains(".webm")
+            || low.contains(".mp3")
+            || low.contains(".mov")
+            || low.contains("mime_type=video")
+            || low.contains("/video/tos/")
+            || low.contains("videoplayback")
+            || low.contains("video.twimg.com")
+            || low.contains("bilivideo.")
+            || (low.contains("fbcdn.net") && low.contains("video"))
+            || (low.contains("cdninstagram.com") && low.contains("video"));
     }
 
     private void recordStream(String url) {
+        if (url == null || isBlockedAd(url)) return;
         runOnUiThread(() -> {
             if (captured.add(url)) {
-                countBadge.setText(captured.size() + " stream(s)");
-                saveLatestBtn.setEnabled(true);
+                pickBtn.setText("Streams (" + captured.size() + ")");
+                pickBtn.setEnabled(true);
+                GradientDrawable gd = new GradientDrawable();
+                gd.setColor(Color.parseColor("#F4F2EC"));
+                gd.setCornerRadius(999f);
+                pickBtn.setBackground(gd);
+                pickBtn.setTextColor(Color.parseColor("#111110"));
             }
         });
     }
@@ -184,12 +287,17 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
 
     private final class SnifferJsBridge {
         @JavascriptInterface
+        public void reportUrl(String url) {
+            if (looksLikeMediaStream(url)) recordStream(url);
+        }
+
+        @JavascriptInterface
         public void report(String jsonArray) {
             try {
                 org.json.JSONArray arr = new org.json.JSONArray(jsonArray);
                 for (int i = 0; i < arr.length(); i++) {
                     String u = arr.optString(i, "");
-                    if (!u.isEmpty() && !isBlockedAd(u)) recordStream(u);
+                    if (!u.isEmpty() && looksLikeMediaStream(u)) recordStream(u);
                 }
             } catch (Exception ignored) {}
         }

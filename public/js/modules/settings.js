@@ -360,5 +360,5 @@ export function initSettingsView(container, openSheet, toast, hooks = {}) {
 
   applyAppearance();
   render();
-  return { refresh: render, applyAppearance };
+  return { refresh: render, applyAppearance, openDomainsCatalog };
 }

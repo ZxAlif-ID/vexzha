@@ -74,10 +74,18 @@ function parseStreamingFormats(streaming) {
 
 async function fetchInnerTubeStreams(videoId, apiKey, ctx) {
   const clients = [
-    { clientName: 'ANDROID_VR', clientVersion: '1.60.19', osName: 'Android', osVersion: '12' },
-    { clientName: 'IOS', clientVersion: '20.03.02', deviceModel: 'iPhone16,2' }
+    {
+      ua: 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; en_US; Quest 3; Build/SQ3A.220605.009.A1) gzip',
+      clientHeaderName: '28',
+      client: { clientName: 'ANDROID_VR', clientVersion: '1.60.19', osName: 'Android', osVersion: '12L', androidSdkVersion: 32, hl: 'en', gl: 'US' }
+    },
+    {
+      ua: 'com.google.ios.youtube/20.03.02 (iPhone16,2; U; CPU iOS 18_2 like Mac OS X)',
+      clientHeaderName: '5',
+      client: { clientName: 'IOS', clientVersion: '20.03.02', deviceModel: 'iPhone16,2', hl: 'en', gl: 'US' }
+    }
   ];
-  for (const client of clients) {
+  for (const cfg of clients) {
     const endpoint = apiKey
       ? `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(apiKey)}`
       : 'https://www.youtube.com/youtubei/v1/player';
@@ -85,19 +93,31 @@ async function fetchInnerTubeStreams(videoId, apiKey, ctx) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-YouTube-Client-Name': client.clientName === 'IOS' ? '5' : '28',
-        'X-YouTube-Client-Version': client.clientVersion
+        'User-Agent': cfg.ua,
+        'X-YouTube-Client-Name': cfg.clientHeaderName,
+        'X-YouTube-Client-Version': cfg.client.clientVersion
       },
       body: JSON.stringify({
         videoId,
-        context: { client: { ...client, hl: 'en', gl: 'US' } },
+        context: { client: cfg.client },
         contentCheckOk: true,
         racyCheckOk: true
       })
     });
     if (res.ok && res.data?.streamingData) {
       const fmts = parseStreamingFormats(res.data.streamingData);
-      if (fmts.length) return { formats: fmts, details: res.data.videoDetails };
+      if (fmts.length) {
+        fmts.sort((a, b) => {
+          const rank = (f) => (f.hasVideo && f.hasAudio ? 0 : f.hasVideo ? 1 : 2);
+          const diff = rank(a) - rank(b);
+          if (diff !== 0) return diff;
+          const qA = parseInt(a.quality, 10) || 0;
+          const qB = parseInt(b.quality, 10) || 0;
+          if (qB !== qA) return qB - qA;
+          return (b.bitrate || 0) - (a.bitrate || 0);
+        });
+        return { formats: fmts, details: res.data.videoDetails };
+      }
     }
   }
   return null;

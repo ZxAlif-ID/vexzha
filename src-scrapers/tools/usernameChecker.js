@@ -51,7 +51,7 @@ export async function checkSinglePlatform(platform, username, options = {}) {
       return { id: platform.id, name: platform.name, profileUrl, status: r.ok ? (exists ? 'taken' : 'available') : 'unknown' };
     }
 
-    const res = await httpRequest(target, { method: 'GET', transport: options.transport, timeoutMs: 8000 });
+    const res = await httpRequest(target, { method: 'GET', transport: options.transport, timeoutMs: 5500 });
     if (res.status === 404) return { id: platform.id, name: platform.name, profileUrl, status: 'available' };
     if (res.status === 0 || res.status === 403 || res.status === 429) {
       return { id: platform.id, name: platform.name, profileUrl, status: 'unknown', httpStatus: res.status };
@@ -88,7 +88,7 @@ export async function checkDomainsDoH(label, options = {}) {
     const res = await fetchJson(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=NS`, {
       transport: options.transport,
       headers: { Accept: 'application/dns-json' },
-      timeoutMs: 6000
+      timeoutMs: 5500
     });
     if (!res.ok || !res.data) return { domain, status: 'unknown', records: 0 };
     const hasRecords = Array.isArray(res.data.Answer) && res.data.Answer.length > 0;

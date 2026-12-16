@@ -4,7 +4,7 @@ import { CloakWaguriClient } from './core/waguriClient.js';
 import { CompanionClient } from './core/companionClient.js';
 
 import { extractYouTube, isYouTubeCommunityPostUrl } from './extractors/youtube.js';
-import { extractTikTok } from './extractors/tiktok.js';
+import { extractTikTok, lookupTikTokProfile } from './extractors/tiktok.js';
 import { extractInstagram } from './extractors/instagram.js';
 import { extractTwitter } from './extractors/twitter.js';
 import { extractPinterest } from './extractors/pinterest.js';
@@ -218,6 +218,7 @@ export {
   parseUrlHost,
   sniffMediaType,
   httpMultipartUpload,
+  lookupTikTokProfile,
   CloakWaguriClient,
   CompanionClient,
   parseCloudShareText,

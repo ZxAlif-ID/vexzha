@@ -7,12 +7,22 @@ class DownloadManager {
   constructor() {
     this.tasks = [];
     this.listeners = new Set();
+    this.eventListeners = new Set();
     this.runningCount = 0;
   }
 
   subscribe(fn) {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
+  }
+
+  onEvent(fn) {
+    this.eventListeners.add(fn);
+    return () => this.eventListeners.delete(fn);
+  }
+
+  emitEvent(type, task) {
+    for (const fn of this.eventListeners) fn({ type, task });
   }
 
   emit() {
@@ -26,6 +36,11 @@ class DownloadManager {
       ? active.reduce((s, t) => s + t.percent, 0) / active.length
       : 100;
     return { tasks: [...this.tasks], activeCount: active.length, avgPct };
+  }
+
+  getTaskByUrl(url) {
+    if (!url) return null;
+    return this.tasks.find((t) => t.url === url) || null;
   }
 
   enqueue(meta, format) {
@@ -54,6 +69,9 @@ class DownloadManager {
       isAdult: Boolean(meta.isAdult),
       headers: format.headers || meta.headers || {},
       subdir: settings.storageFolder || 'Download/Vexzha',
+      displayPath: '',
+      uri: '',
+      mime: format.mime || '',
       status: 'queued',
       percent: 0,
       loaded: 0,
@@ -89,13 +107,21 @@ class DownloadManager {
       quality: `${frames.length}p`,
       ext: 'pdf'
     }, nextPlatformCounter(meta.platformKey || 'web'));
-    await saveBytesToDevice(pdfBytes, filename, 'application/pdf', settings.storageFolder);
+    const saved = await saveBytesToDevice(pdfBytes, filename, 'application/pdf', settings.storageFolder, {
+      saveToPhotos: false,
+      notify: true
+    });
+    const displayPath = saved?.displayPath || `Download/Vexzha/${filename}`;
+    const uri = saved?.uri || '';
     addHistoryEntry({
       title: meta.title,
       url: meta.sourceUrl,
       platform: meta.platform,
       platformKey: meta.platformKey,
       filename,
+      displayPath,
+      uri,
+      mime: 'application/pdf',
       filesize: pdfBytes.length,
       category: 'pdf',
       isAdult: Boolean(meta.isAdult),
@@ -104,6 +130,9 @@ class DownloadManager {
     addGalleryItem({
       title: `${meta.title} (${frames.length}p PDF)`,
       filename,
+      displayPath,
+      uri,
+      mime: 'application/pdf',
       platform: meta.platform,
       category: 'pdf',
       url: meta.thumbnail || imgs[0].url,
@@ -111,7 +140,20 @@ class DownloadManager {
       pages: frames.length,
       isAdult: Boolean(meta.isAdult)
     });
-    return { filename, bytes: pdfBytes.length, pages: frames.length };
+    this.emitEvent('done', {
+      id: `pdf_${Date.now()}`,
+      title: meta.title,
+      filename,
+      displayPath,
+      uri,
+      mime: 'application/pdf',
+      total: pdfBytes.length,
+      sourceUrl: meta.sourceUrl || '',
+      platform: meta.platform || 'Web',
+      category: 'pdf',
+      status: 'done'
+    });
+    return { filename, displayPath, uri, bytes: pdfBytes.length, pages: frames.length };
   }
 
   pump() {
@@ -129,17 +171,29 @@ class DownloadManager {
     this.emit();
 
     try {
-      const res = await nativeDownloadUrl(task.url, task.filename, task.headers, task.subdir, (prog) => {
-        task.loaded = prog.loaded || 0;
-        task.total = prog.total || task.total;
-        task.speedBps = prog.speedBps || 0;
-        task.percent = Math.min(99, Math.round(prog.percent || 0));
-        this.emit();
-      });
+      const settings = getSettings();
+      const res = await nativeDownloadUrl(
+        task.url,
+        task.filename,
+        task.headers,
+        task.subdir,
+        (prog) => {
+          task.loaded = prog.loaded || 0;
+          task.total = prog.total || task.total;
+          task.speedBps = prog.speedBps || 0;
+          task.percent = Math.min(99, Math.round(prog.percent || 0));
+          this.emit();
+        },
+        { taskId: task.id, saveToPhotos: Boolean(settings.saveToPhotos) }
+      );
 
       task.status = 'done';
       task.percent = 100;
       task.total = res?.bytes || task.loaded || task.total;
+      task.filename = res?.filename || task.filename;
+      task.displayPath = res?.displayPath || `${task.subdir}/${task.filename}`;
+      task.uri = res?.uri || res?.path || '';
+      task.mime = res?.mime || task.mime;
 
       addHistoryEntry({
         title: task.title,
@@ -147,6 +201,9 @@ class DownloadManager {
         platform: task.platform,
         platformKey: task.platformKey,
         filename: task.filename,
+        displayPath: task.displayPath,
+        uri: task.uri,
+        mime: task.mime,
         filesize: task.total,
         category: task.category,
         isAdult: task.isAdult,
@@ -156,6 +213,9 @@ class DownloadManager {
       addGalleryItem({
         title: task.title,
         filename: task.filename,
+        displayPath: task.displayPath,
+        uri: task.uri,
+        mime: task.mime,
         platform: task.platform,
         category: task.category,
         url: task.url,
@@ -164,6 +224,8 @@ class DownloadManager {
         filesize: task.total,
         isAdult: task.isAdult
       });
+
+      this.emitEvent('done', task);
     } catch (err) {
       task.status = 'error';
       task.error = err?.message || 'Download failed';
@@ -178,6 +240,7 @@ class DownloadManager {
         status: 'error',
         error: task.error
       });
+      this.emitEvent('error', task);
     } finally {
       this.runningCount--;
       this.emit();

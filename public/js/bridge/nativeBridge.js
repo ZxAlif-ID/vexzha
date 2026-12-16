@@ -253,12 +253,25 @@ export async function openExternalUrl(url) {
   return false;
 }
 
+export function extractFirstUrlFromText(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  const m = /https?:\/\/[^\s<>"'`\]]+/i.exec(raw);
+  if (!m) return '';
+  return m[0].replace(/[.,!?;:)'"]+$/, '');
+}
+
 export async function readClipboardText() {
   try {
+    const native = getVexzhaNative();
+    if (native?.readClipboard) {
+      const r = await native.readClipboard();
+      if (typeof r?.text === 'string' && r.text) return r.text;
+    }
     const capClip = globalThis.Capacitor?.Plugins?.Clipboard;
     if (capClip?.read) {
       const res = await capClip.read();
-      return res?.value || '';
+      if (res?.value) return res.value;
     }
     if (globalThis.navigator?.clipboard?.readText) {
       return await globalThis.navigator.clipboard.readText();
@@ -268,18 +281,61 @@ export async function readClipboardText() {
 }
 
 export async function writeClipboardText(text) {
+  const val = String(text || '');
   try {
+    const native = getVexzhaNative();
+    if (native?.writeClipboard) {
+      await native.writeClipboard({ text: val });
+      return true;
+    }
     const capClip = globalThis.Capacitor?.Plugins?.Clipboard;
     if (capClip?.write) {
-      await capClip.write({ string: String(text || '') });
+      await capClip.write({ string: val });
       return true;
     }
     if (globalThis.navigator?.clipboard?.writeText) {
-      await globalThis.navigator.clipboard.writeText(String(text || ''));
+      await globalThis.navigator.clipboard.writeText(val);
       return true;
     }
   } catch {}
   return false;
+}
+
+export async function openSavedFile(uri, mime = '*/*') {
+  const native = getVexzhaNative();
+  if (native?.openFile && uri) {
+    try {
+      await native.openFile({ uri, mime });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Cannot open file' };
+    }
+  }
+  if (uri && /^https?:|^blob:|^data:/i.test(uri)) {
+    openExternalUrl(uri);
+    return { ok: true };
+  }
+  return { ok: false, error: 'Direct file open available inside Android/iOS app.' };
+}
+
+export async function shareSavedFile(uri, mime = '*/*', title = 'Share Media') {
+  const native = getVexzhaNative();
+  if (native?.shareFile && uri) {
+    try {
+      await native.shareFile({ uri, mime, title });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Cannot share file' };
+    }
+  }
+  try {
+    const sharePlugin = globalThis.Capacitor?.Plugins?.Share;
+    if (sharePlugin?.share && uri) {
+      await sharePlugin.share({ title, url: uri });
+      return { ok: true };
+    }
+  } catch {}
+  return { ok: false, error: 'Native share sheet unavailable.' };
 }
 
 export async function triggerHaptic(type = 'light') {
@@ -304,24 +360,77 @@ export function saveBlobToBrowser(blob, filename) {
   return true;
 }
 
-export async function saveBytesToDevice(bytes, filename, mime = 'application/octet-stream', subdir = 'Download/Vexzha') {
+export async function saveBytesToDevice(bytes, filename, mime = 'application/octet-stream', subdir = 'Download/Vexzha', opts = {}) {
   const native = getVexzhaNative();
+  const saveToPhotos = opts.saveToPhotos !== false;
+  const notify = opts.notify !== false;
   if (native?.saveFileBytes) {
     const base64 = bytesToBase64(bytes);
-    return native.saveFileBytes({ filename, mime, subdir, base64 });
+    const res = await native.saveFileBytes({ filename, mime, subdir, base64, saveToPhotos, notify });
+    return {
+      ok: Boolean(res?.ok ?? true),
+      filename: res?.filename || filename,
+      displayPath: res?.displayPath || `${subdir}/${filename}`,
+      uri: res?.uri || res?.path || '',
+      mime: res?.mime || mime,
+      bytes: res?.bytes || bytes.length
+    };
   }
   const blob = new Blob([bytes], { type: mime });
   saveBlobToBrowser(blob, filename);
-  return { ok: true, filename, browserDownload: true };
+  return {
+    ok: true,
+    filename,
+    displayPath: `Downloads/${filename}`,
+    uri: '',
+    mime,
+    bytes: bytes.length,
+    browserDownload: true
+  };
 }
 
-export async function nativeDownloadUrl(url, filename, headers = {}, subdir = 'Download/Vexzha', onProgress = null) {
+const PROGRESS_CALLBACKS = new Map();
+let progressListenerAttached = false;
+
+function ensureNativeDownloadProgressListener() {
+  if (progressListenerAttached) return;
+  const native = getVexzhaNative();
+  if (!native?.addListener) return;
+  progressListenerAttached = true;
+  native.addListener('downloadProgress', (ev) => {
+    const cb = PROGRESS_CALLBACKS.get(ev?.taskId);
+    if (cb) cb(ev);
+  });
+}
+
+export async function nativeDownloadUrl(url, filename, headers = {}, subdir = 'Download/Vexzha', onProgress = null, opts = {}) {
   const native = getVexzhaNative();
   if (native?.downloadFile) {
-    const res = await native.downloadFile({ url, filename, headers, subdir });
-    const ios = getIOSBridge();
-    if (ios?.saveToCameraRoll && res?.path) ios.saveToCameraRoll(res.path);
-    return res;
+    ensureNativeDownloadProgressListener();
+    const taskId = opts.taskId || `dl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    if (onProgress) PROGRESS_CALLBACKS.set(taskId, onProgress);
+    try {
+      const res = await native.downloadFile({
+        url,
+        filename,
+        headers,
+        subdir,
+        taskId,
+        saveToPhotos: opts.saveToPhotos !== false
+      });
+      const ios = getIOSBridge();
+      if (ios?.saveToCameraRoll && res?.path) ios.saveToCameraRoll(res.path);
+      return {
+        ok: Boolean(res?.ok ?? true),
+        bytes: res?.bytes || 0,
+        filename: res?.filename || filename,
+        uri: res?.uri || res?.path || '',
+        displayPath: res?.displayPath || `${subdir}/${res?.filename || filename}`,
+        mime: res?.mime || ''
+      };
+    } finally {
+      PROGRESS_CALLBACKS.delete(taskId);
+    }
   }
 
   const resp = await fetch(url, { headers });
@@ -349,7 +458,7 @@ export async function nativeDownloadUrl(url, filename, headers = {}, subdir = 'D
   }
   const blob = new Blob(chunks);
   saveBlobToBrowser(blob, filename);
-  return { ok: true, bytes: loaded, filename };
+  return { ok: true, bytes: loaded, filename, displayPath: `Downloads/${filename}`, uri: '', mime: '' };
 }
 
 export async function openLiveSniffer(url = 'https://') {

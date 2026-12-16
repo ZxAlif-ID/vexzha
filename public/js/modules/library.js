@@ -1,7 +1,7 @@
 import { escapeHtml, formatBytes, sanitizeSegment } from '../utils/filename.js';
 import { getGalleryItems, getHistory, getSettings, isAgeConfirmed, removeGalleryItem, saveSettings, updateGalleryList, updateHistoryList } from '../utils/storage.js';
 import { hasPinConfigured, verifyPinCode } from '../utils/pinLock.js';
-import { attachImageFallback, biometricVerify, fetchMediaBytes, saveBytesToDevice } from '../bridge/nativeBridge.js';
+import { attachImageFallback, biometricVerify, fetchMediaBytes, openSavedFile, saveBytesToDevice, shareSavedFile } from '../bridge/nativeBridge.js';
 import { buildPdfFromImages } from '../utils/pdfWriter.js';
 import { downloadManager } from './downloadManager.js';
 import { iconSvg } from '../utils/icons.js';
@@ -117,9 +117,20 @@ export function initLibraryView(container, openSheet, toast, hooks = {}) {
             <label class="field-label" for="lib-it-folder">Folder</label>
             <input class="field-input" id="lib-it-folder" type="text" value="${escapeHtml(folderVal)}" placeholder="General">
           </div>
+          ${(item.displayPath || item.filename) ? `
+            <div class="ephemeral-badge">
+              <div class="stack-xs" style="min-inline-size:0;flex:1 1 auto;">
+                <span class="tiny">Saved Location</span>
+                <span class="mono ephemeral-url">${escapeHtml(item.displayPath || `Download/Vexzha/${item.filename}`)}</span>
+              </div>
+              ${item.filesize ? `<span class="pill mono">${formatBytes(item.filesize)}</span>` : ''}
+            </div>
+          ` : ''}
           <div class="cluster">
             <button type="button" class="btn btn--primary" id="lib-it-save">Save Changes</button>
-            ${item.category !== 'pdf' ? `<button type="button" class="btn" id="lib-it-open">Open Player</button>` : ''}
+            ${item.uri ? `<button type="button" class="btn" id="lib-it-open-file">Open File</button>` : ''}
+            ${item.uri ? `<button type="button" class="btn" id="lib-it-share-file">Share</button>` : ''}
+            ${item.category !== 'pdf' ? `<button type="button" class="btn" id="lib-it-open">Player</button>` : ''}
             ${item.sourceUrl ? `<button type="button" class="btn" id="lib-it-ext">Re-Extract</button>` : ''}
           </div>
           <div class="hairline-list">
@@ -141,6 +152,12 @@ export function initLibraryView(container, openSheet, toast, hooks = {}) {
         hooks.closeSheet?.();
         toast('Updated item.');
         render();
+      });
+      body.querySelector('#lib-it-open-file')?.addEventListener('click', () => {
+        openSavedFile(item.uri, item.mime || '*/*');
+      });
+      body.querySelector('#lib-it-share-file')?.addEventListener('click', () => {
+        shareSavedFile(item.uri, item.mime || '*/*', item.title || item.filename);
       });
       body.querySelector('#lib-it-open')?.addEventListener('click', () => {
         hooks.closeSheet?.();
@@ -220,16 +237,21 @@ export function initLibraryView(container, openSheet, toast, hooks = {}) {
             ${snap.tasks.length ? `
               <div class="hairline-list">
                 ${snap.tasks.map((t) => `
-                  <div class="hairline-row">
+                  <div class="hairline-row hairline-row--wrap">
                     <div class="stack-xs" style="min-inline-size:0;flex:1 1 auto;">
                       <strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(t.title || t.filename)}</strong>
-                      <span class="tiny mono">${escapeHtml(t.platform)} · ${escapeHtml(t.status)} ${t.status === 'downloading' ? `${t.percent}%` : ''}</span>
+                      <span class="tiny mono">${escapeHtml(t.platform)} · ${escapeHtml(t.status)}${t.status === 'downloading' ? ` ${t.percent}%` : ''}${t.status === 'done' && t.displayPath ? ` · ${escapeHtml(t.displayPath)}` : ''}</span>
+                      ${t.status === 'downloading' ? `<div class="queue-track"><div class="queue-fill" style="transform:scaleX(${Math.max(0.04, (t.percent || 0) / 100)});"></div></div>` : ''}
                     </div>
                     ${t.status === 'downloading' || t.status === 'queued'
                       ? `<button type="button" class="btn btn--sm" data-qcancel="${escapeHtml(t.id)}">Cancel</button>`
                       : t.status === 'error'
                         ? `<button type="button" class="btn btn--sm btn--primary" data-qretry="${escapeHtml(t.id)}">Retry</button>`
-                        : `<span class="pill pill--ok mono">${formatBytes(t.total || 0)}</span>`
+                        : `<div class="cluster">
+                             <span class="pill pill--ok mono">${formatBytes(t.total || 0)}</span>
+                             ${t.uri ? `<button type="button" class="btn btn--sm" data-qopen="${escapeHtml(t.id)}">Open</button>` : ''}
+                             ${t.uri ? `<button type="button" class="btn btn--sm" data-qshare="${escapeHtml(t.id)}">Share</button>` : ''}
+                           </div>`
                     }
                   </div>
                 `).join('')}
@@ -500,6 +522,18 @@ export function initLibraryView(container, openSheet, toast, hooks = {}) {
     });
     container.querySelectorAll('[data-qretry]').forEach((b) => {
       b.addEventListener('click', () => downloadManager.retryTask(b.dataset.qretry));
+    });
+    container.querySelectorAll('[data-qopen]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const t = downloadManager.tasks.find((x) => x.id === b.dataset.qopen);
+        if (t?.uri) openSavedFile(t.uri, t.mime || '*/*');
+      });
+    });
+    container.querySelectorAll('[data-qshare]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const t = downloadManager.tasks.find((x) => x.id === b.dataset.qshare);
+        if (t?.uri) shareSavedFile(t.uri, t.mime || '*/*', t.filename);
+      });
     });
     container.querySelectorAll('[data-hre]').forEach((b) => {
       b.addEventListener('click', () => hooks.onExtractUrl?.(b.dataset.hre));

@@ -92,14 +92,54 @@ export async function uploadEphemeralImage(bytes, filename = 'vexzha_lens.png', 
 
   const hosts = [
     {
-      host: 'litterbox.catbox.moe',
-      endpoint: 'https://litterbox.catbox.moe/resources/internals/api.php',
-      fieldName: 'fileToUpload',
-      extraFields: { reqtype: 'fileupload', time: '1h' },
-      expires: '1h',
+      host: 'qu.ax',
+      endpoint: 'https://qu.ax/upload.php',
+      fieldName: 'files[]',
+      extraFields: {},
+      expires: '30d',
+      timeoutMs: 10000,
       parseUrl: (body) => {
-        const trimmed = String(body || '').trim();
-        return /^https?:\/\/litterbox\.catbox\.moe\/\S+/i.test(trimmed) ? trimmed : '';
+        try {
+          const j = JSON.parse(body || '{}');
+          const u = String(j?.files?.[0]?.url || '').trim();
+          return /^https?:\/\//i.test(u) ? u : '';
+        } catch {
+          return '';
+        }
+      }
+    },
+    {
+      host: 'freeimage.host',
+      endpoint: 'https://freeimage.host/api/1/upload',
+      fieldName: 'source',
+      extraFields: { key: '6d207e02198a847aa98d0a2a901485a5', format: 'json' },
+      expires: 'host',
+      timeoutMs: 10000,
+      parseUrl: (body) => {
+        try {
+          const j = JSON.parse(body || '{}');
+          const u = String(j?.image?.url || j?.image?.display_url || '').trim();
+          return /^https?:\/\//i.test(u) ? u : '';
+        } catch {
+          return '';
+        }
+      }
+    },
+    {
+      host: 'pomf2.lain.la',
+      endpoint: 'https://pomf2.lain.la/upload.php',
+      fieldName: 'files[]',
+      extraFields: {},
+      expires: 'host',
+      timeoutMs: 10000,
+      parseUrl: (body) => {
+        try {
+          const j = JSON.parse(body || '{}');
+          const u = String(j?.files?.[0]?.url || '').replace(/\\\//g, '/').trim();
+          return /^https?:\/\//i.test(u) ? u : '';
+        } catch {
+          return '';
+        }
       }
     },
     {
@@ -108,6 +148,7 @@ export async function uploadEphemeralImage(bytes, filename = 'vexzha_lens.png', 
       fieldName: 'file',
       extraFields: {},
       expires: '1h',
+      timeoutMs: 12000,
       parseUrl: (body) => {
         try {
           const j = JSON.parse(body || '{}');
@@ -120,20 +161,15 @@ export async function uploadEphemeralImage(bytes, filename = 'vexzha_lens.png', 
       }
     },
     {
-      host: 'uguu.se',
-      endpoint: 'https://uguu.se/upload',
-      fieldName: 'files[]',
-      extraFields: {},
-      expires: '3h',
+      host: 'litterbox.catbox.moe',
+      endpoint: 'https://litterbox.catbox.moe/resources/internals/api.php',
+      fieldName: 'fileToUpload',
+      extraFields: { reqtype: 'fileupload', time: '1h' },
+      expires: '1h',
+      timeoutMs: 8000,
       parseUrl: (body) => {
-        try {
-          const j = JSON.parse(body || '{}');
-          const first = Array.isArray(j?.files) ? j.files[0] : null;
-          const u = String(first?.url || '').trim();
-          return /^https?:\/\//i.test(u) ? u : '';
-        } catch {
-          return '';
-        }
+        const trimmed = String(body || '').trim();
+        return /^https?:\/\/litterbox\.catbox\.moe\/\S+/i.test(trimmed) ? trimmed : '';
       }
     }
   ];
@@ -141,8 +177,7 @@ export async function uploadEphemeralImage(bytes, filename = 'vexzha_lens.png', 
   const skip = new Set(options.skipHosts || []);
   const attempts = [];
 
-  for (const h of hosts) {
-    if (skip.has(h.host)) continue;
+  async function tryHost(h) {
     try {
       const res = await httpMultipartUpload(h.endpoint, {
         fieldName: h.fieldName,
@@ -150,17 +185,45 @@ export async function uploadEphemeralImage(bytes, filename = 'vexzha_lens.png', 
         filename: safeName,
         mimeType: resolvedMime,
         extraFields: h.extraFields,
-        timeoutMs: options.timeoutMs || 25000,
+        timeoutMs: options.timeoutMs || h.timeoutMs || 12000,
         transport: options.transport,
         nativeUpload: options.nativeUpload
       });
       const uploadedUrl = res.ok ? h.parseUrl(res.body) : '';
       if (uploadedUrl) {
-        return { ok: true, url: uploadedUrl, host: h.host, expires: h.expires, attempts };
+        return { ok: true, url: uploadedUrl, host: h.host, expires: h.expires };
       }
       attempts.push({ host: h.host, status: res.status || 0, error: res.error || `HTTP ${res.status}` });
+      throw new Error(res.error || `HTTP ${res.status}`);
     } catch (err) {
-      attempts.push({ host: h.host, status: 0, error: err?.message || 'Upload failed' });
+      if (!attempts.some((a) => a.host === h.host)) {
+        attempts.push({ host: h.host, status: 0, error: err?.message || 'Upload failed' });
+      }
+      throw err;
+    }
+  }
+
+  const activeHosts = hosts.filter((h) => !skip.has(h.host));
+  const useParallelRace = options.parallelFast !== false && !options.transport && !options.nativeUpload && activeHosts.length >= 2;
+  let remaining = activeHosts;
+
+  if (useParallelRace) {
+    const fastPair = activeHosts.slice(0, 2);
+    remaining = activeHosts.slice(2);
+    try {
+      const win = await Promise.any(fastPair.map((h) => tryHost(h)));
+      return { ...win, attempts };
+    } catch {
+      // fall through to remaining sequential cascade
+    }
+  }
+
+  for (const h of remaining) {
+    try {
+      const win = await tryHost(h);
+      return { ...win, attempts };
+    } catch {
+      // try next host
     }
   }
 
@@ -247,7 +310,7 @@ export async function searchTraceMoe({ imageUrl, imageBlob, bytes, filename, mim
     let data = null;
     if (imageUrl) {
       const endpoint = `https://api.trace.moe/search?anilistInfo&url=${encodeURIComponent(imageUrl)}`;
-      const res = await fetchJson(endpoint, { transport, timeoutMs: 12000 });
+      const res = await fetchJson(endpoint, { transport, timeoutMs: 8000 });
       data = res.ok ? res.data : null;
     } else {
       let buf = bytes instanceof Uint8Array ? bytes : (bytes ? new Uint8Array(bytes) : new Uint8Array(0));
@@ -260,7 +323,7 @@ export async function searchTraceMoe({ imageUrl, imageBlob, bytes, filename, mim
         bytes: buf,
         filename: filename || 'frame.jpg',
         mimeType: mimeType || imageBlob?.type || 'image/jpeg',
-        timeoutMs: 15000,
+        timeoutMs: 8000,
         transport,
         nativeUpload
       });
@@ -345,7 +408,7 @@ export async function searchIqdb({ imageUrl, bytes, filename, mimeType, transpor
   try {
     let res;
     if (imageUrl) {
-      res = await fetchText(`https://iqdb.org/?url=${encodeURIComponent(imageUrl)}`, { transport, timeoutMs: 12000 });
+      res = await fetchText(`https://iqdb.org/?url=${encodeURIComponent(imageUrl)}`, { transport, timeoutMs: 8000 });
     } else if (bytes?.length) {
       res = await httpMultipartUpload('https://iqdb.org/', {
         fieldName: 'file',
@@ -353,7 +416,7 @@ export async function searchIqdb({ imageUrl, bytes, filename, mimeType, transpor
         filename: filename || 'query.png',
         mimeType: mimeType || 'image/png',
         extraFields: { MAX_FILE_SIZE: '8388608' },
-        timeoutMs: 15000,
+        timeoutMs: 8000,
         transport,
         nativeUpload
       });
@@ -422,7 +485,7 @@ export async function inspectMediaOrigin({
   }
 
   onStatus?.('Querying Booru MD5 / IQDB / trace.moe...');
-  const [md5Matches, animeMatches, iqdbMatches] = await Promise.all([
+  const [md5Res, animeRes, iqdbRes] = await Promise.allSettled([
     md5 ? lookupBooruMd5(md5, { transport }) : Promise.resolve([]),
     (effectiveUrl || buf.length)
       ? searchTraceMoe({ imageUrl: effectiveUrl, imageBlob, bytes: buf, filename, mimeType, transport, nativeUpload })
@@ -432,6 +495,9 @@ export async function inspectMediaOrigin({
       : Promise.resolve([])
   ]);
 
+  const md5Matches = md5Res.status === 'fulfilled' ? md5Res.value : [];
+  const animeMatches = animeRes.status === 'fulfilled' ? animeRes.value : [];
+  const iqdbMatches = iqdbRes.status === 'fulfilled' ? iqdbRes.value : [];
   const matches = [...md5Matches, ...iqdbMatches, ...animeMatches].sort((a, b) => (b.confidence || 0) - (a.confidence || 0));
   return {
     ok: true,

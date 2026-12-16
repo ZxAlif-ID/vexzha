@@ -76,7 +76,8 @@
         <button type="button" class="btn btn--square" id="vx-thumb-paste" aria-label="Paste clipboard URL">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
         </button>
-        <input class="thumb-input" id="vx-thumb-url" type="url" inputmode="url" placeholder="Paste link or share code..." aria-label="Media link">
+        <input class="thumb-input" id="vx-thumb-url" type="url" inputmode="url" placeholder="Paste link, TikTok @user, or share code..." aria-label="Media link">
+        <button type="button" class="thumb-clear-btn" id="vx-thumb-clear" aria-label="Clear URL" hidden>&times;</button>
         <button type="submit" class="shutter-btn" id="vx-thumb-go" aria-label="Extract media">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg>
           <span class="shutter-dot" aria-hidden="true"></span>
@@ -93,6 +94,7 @@
           <span data-i18n="navTools">Tools</span>
         </button>
         <button type="button" class="dock-tab" data-tab="library" aria-selected="false">
+          <span class="dock-badge" id="vx-lib-badge" hidden aria-hidden="true"></span>
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-7 7"/></svg>
           <span data-i18n="navLibrary">Library</span>
         </button>

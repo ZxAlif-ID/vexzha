@@ -1,4 +1,4 @@
-import { escapeHtml } from '../../utils/filename.js';
+import { escapeHtml, formatBytes } from '../../utils/filename.js';
 import { getCookiesForUrl, getSettings, isAgeConfirmed } from '../../utils/storage.js';
 import {
   attachImageFallback,
@@ -12,6 +12,8 @@ import {
   writeClipboardText
 } from '../../bridge/nativeBridge.js';
 import { downloadManager } from '../downloadManager.js';
+import { renderFileDropHtml, renderSavedBanner, wireFileDrop, wirePasteButton } from './fileDrop.js';
+import { iconSvg } from '../../utils/icons.js';
 
 function getScrapersApi() {
   return globalThis.VexzhaScrapers;
@@ -66,6 +68,14 @@ function isDirectVisualSearchUrl(rawUrl) {
   }
 }
 
+function compactNum(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '0';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(n);
+}
+
 async function fetchTextSafe(url) {
   const native = getVexzhaNative();
   if (native?.httpRequest) {
@@ -86,6 +96,36 @@ async function fetchTextSafe(url) {
   return resp.text();
 }
 
+async function downscaleImageForUpload(file, rawBytes, maxDim = 1280, quality = 0.86) {
+  try {
+    if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') {
+      return { bytes: rawBytes, filename: file.name, mime: file.type || 'image/jpeg', width: 0, height: 0 };
+    }
+    const bmp = await createImageBitmap(file);
+    const w = bmp.width || 0;
+    const h = bmp.height || 0;
+    if (w <= maxDim && h <= maxDim && rawBytes.length <= 900 * 1024) {
+      bmp.close();
+      return { bytes: rawBytes, filename: file.name, mime: file.type || 'image/jpeg', width: w, height: h };
+    }
+    const scale = Math.min(1, maxDim / Math.max(w || 1, h || 1));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    bmp.close();
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+    if (!blob) {
+      return { bytes: rawBytes, filename: file.name, mime: file.type || 'image/jpeg', width: w, height: h };
+    }
+    const outBytes = new Uint8Array(await blob.arrayBuffer());
+    const stem = (file.name || 'frame').replace(/\.[^.]+$/, '');
+    return { bytes: outBytes, filename: `${stem}_lens.jpg`, mime: 'image/jpeg', width: w, height: h };
+  } catch {
+    return { bytes: rawBytes, filename: file.name, mime: file.type || 'image/jpeg', width: 0, height: 0 };
+  }
+}
+
 export function renderNetworkTool(toolId, container, toast, options = {}) {
   const settings = getSettings();
   const allowAdult = settings.showAdult && isAgeConfirmed();
@@ -96,13 +136,19 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
   if (toolId === 'origin-lens' || toolId === 'anime-search') {
     container.innerHTML = `
       <div class="stack-md">
-        <div>
-          <label class="field-label" for="t-ol-file">Pick local photo / frame (0ms MD5 + EXIF/C2PA + Auto-Upload)</label>
-          <input class="field-input" id="t-ol-file" type="file" accept="image/*">
-        </div>
+        ${renderFileDropHtml({
+          id: 't-ol-file',
+          label: 'Pick local photo / frame (0ms MD5 + EXIF/C2PA + Auto-Upload)',
+          accept: 'image/*',
+          previewImage: true,
+          hint: 'Select photo or screenshot'
+        })}
         <div>
           <label class="field-label" for="t-ol-url">Or paste media URL for multi-engine lookup</label>
-          <input class="field-input mono" id="t-ol-url" type="url" placeholder="https://..." value="${escapeHtml(prefill)}">
+          <div class="input-with-btn">
+            <input class="field-input mono" id="t-ol-url" type="url" placeholder="https://..." value="${escapeHtml(prefill)}">
+            <button type="button" class="btn btn--sm" id="t-ol-paste">Paste</button>
+          </div>
         </div>
         <div class="cluster">
           <button type="button" class="btn btn--primary" id="t-ol-run">Trace Source</button>
@@ -113,8 +159,9 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
     `;
 
     const out = container.querySelector('#t-ol-out');
-    const fileInput = container.querySelector('#t-ol-file');
+    const fileInput = wireFileDrop(container, 't-ol-file');
     const urlInput = container.querySelector('#t-ol-url');
+    wirePasteButton(container.querySelector('#t-ol-paste'), urlInput, toast);
     const runBtn = container.querySelector('#t-ol-run');
     const engBtn = container.querySelector('#t-ol-engines');
     const api = getScrapersApi();
@@ -125,11 +172,11 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       engBtn.disabled = busy;
     }
 
-    async function resolveImageTarget(file, bytes, rawUrl) {
+    async function resolveImageTarget(file, rawBytes, rawUrl) {
       if (rawUrl) {
         return { effectiveUrl: rawUrl, ephemeralUrl: '', ephemeralHost: '', uploadError: '' };
       }
-      if (!file || !bytes?.length) {
+      if (!file || !rawBytes?.length) {
         return { effectiveUrl: '', ephemeralUrl: '', ephemeralHost: '', uploadError: '' };
       }
       const key = `${file.name}:${file.size}:${file.lastModified}`;
@@ -137,9 +184,9 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
         return { effectiveUrl: cachedUpload.url, ephemeralUrl: cachedUpload.url, ephemeralHost: cachedUpload.host, uploadError: '' };
       }
       if (typeof api?.uploadEphemeralImage === 'function') {
-        out.innerHTML = '<div class="pill">Uploading ephemeral frame...</div>';
+        const prepared = await downscaleImageForUpload(file, rawBytes, 1280, 0.86);
         try {
-          const up = await api.uploadEphemeralImage(bytes, file.name, file.type || 'image/jpeg');
+          const up = await api.uploadEphemeralImage(prepared.bytes, prepared.filename, prepared.mime);
           const upUrl = typeof up === 'string' ? up : (up?.url || up?.ephemeralUrl || '');
           if (upUrl) {
             cachedUpload = { key, url: upUrl, host: up?.host || '', expires: up?.expires || '1h' };
@@ -155,14 +202,16 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
 
     function wireOutputEvents(scope) {
       scope.querySelectorAll('[data-extract]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          options.onExtractUrl?.(btn.dataset.extract);
-        });
+        btn.addEventListener('click', () => options.onExtractUrl?.(btn.dataset.extract));
       });
       scope.querySelector('#t-ol-copy-eph')?.addEventListener('click', async (ev) => {
         const u = ev.currentTarget.dataset.url || '';
         const ok = await writeClipboardText(u);
         toast(ok ? 'Ephemeral URL copied.' : 'Clipboard copy unavailable.', ok ? 'info' : 'error');
+      });
+      scope.querySelector('#t-ol-retry-up')?.addEventListener('click', () => {
+        cachedUpload = { key: '', url: '', host: '', expires: '' };
+        runLens();
       });
       scope.querySelectorAll('[data-lens-ext]').forEach((a) => {
         if (isCapacitorNative()) {
@@ -182,7 +231,7 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       return `
         <div class="ephemeral-badge">
           <div class="stack-xs" style="min-inline-size:0;flex:1 1 auto;">
-            <span class="tiny">Ephemeral URL${ephemeralHost ? ` (${escapeHtml(ephemeralHost)})` : ''}</span>
+            <span class="tiny">Uploaded Host${ephemeralHost ? ` (${escapeHtml(ephemeralHost)})` : ''}</span>
             <span class="mono ephemeral-url">${escapeHtml(ephemeralUrl)}</span>
           </div>
           <button type="button" class="btn btn--sm" id="t-ol-copy-eph" data-url="${escapeHtml(ephemeralUrl)}">Copy</button>
@@ -193,11 +242,21 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
     function renderEngineLinks(links, uploadError = '') {
       const direct = (links || []).filter((e) => e?.url && isDirectVisualSearchUrl(e.url));
       if (!direct.length) {
-        return `<div class="hairline-list"><div class="hairline-row tiny">${escapeHtml(uploadError || 'Paste an image URL or upload online to launch direct visual search engines.')}</div></div>`;
+        return `
+          <div class="hairline-list">
+            <div class="hairline-row hairline-row--wrap">
+              <span class="tiny">${escapeHtml(uploadError || 'Paste an image URL or upload online to launch 7 direct visual search engines.')}</span>
+              ${uploadError ? '<button type="button" class="btn btn--sm btn--primary" id="t-ol-retry-up">Retry Upload</button>' : ''}
+            </div>
+          </div>
+        `;
       }
       return `
-        <div class="cluster">
-          ${direct.map((e) => `<a class="btn btn--sm" data-lens-ext="1" href="${escapeHtml(e.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(e.name)}</a>`).join('')}
+        <div class="stack-xs">
+          <span class="group-label">Direct Visual Search Engines (Tap to Search Directly)</span>
+          <div class="cluster">
+            ${direct.map((e) => `<a class="btn btn--sm" data-lens-ext="1" href="${escapeHtml(e.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(e.name)}</a>`).join('')}
+          </div>
         </div>
       `;
     }
@@ -208,62 +267,88 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       if (!f && !rawUrl) return toast('Select an image file or paste an image URL.', 'error');
       setButtonsBusy(true);
       try {
-        const bytes = f ? new Uint8Array(await f.arrayBuffer()) : new Uint8Array(0);
-        const resolved = await resolveImageTarget(f, bytes, rawUrl);
-        out.innerHTML = '<div class="pill">Querying Booru MD5 / IQDB / trace.moe...</div>';
-        const res = await api.inspectMediaOrigin({
-          bytes,
-          filename: f?.name || '',
-          imageUrl: resolved.effectiveUrl || rawUrl,
-          imageBlob: f || null,
-          mimeType: f?.type || 'image/jpeg',
-          autoUpload: !resolved.effectiveUrl
-        });
+        const rawBytes = f ? new Uint8Array(await f.arrayBuffer()) : new Uint8Array(0);
+        const md5 = rawBytes.length ? api.computeMd5Hex(rawBytes) : '';
+        const forensics = api.inspectExifC2pa(rawBytes, f?.name || '');
+        const hints = forensics?.hints || [];
 
-        const ephemeralUrl = resolved.ephemeralUrl || res?.ephemeralUrl || '';
-        const effectiveUrl = resolved.effectiveUrl || res?.ephemeralUrl || rawUrl;
-        const uploadError = resolved.uploadError || res?.uploadError || '';
-        const rawLinks = res?.visualEngines?.length ? res.visualEngines : (effectiveUrl ? api.buildVisualEngineLinks(effectiveUrl) : []);
-        const hints = res?.forensics?.hints || [];
-
+        // Step 1: Instant 0ms forensic & MD5 shell + uploading indicator
         out.innerHTML = `
-          ${renderEphemeralBadge(ephemeralUrl, resolved.ephemeralHost || res?.ephemeralHost || '')}
           <div class="hairline-list">
-            ${res?.md5 ? `<div class="hairline-row"><span>MD5</span><span class="mono tiny">${escapeHtml(res.md5)}</span></div>` : ''}
-            <div class="hairline-row"><span>Metadata</span><span class="pill ${res?.forensics?.hasExif ? '' : 'pill--ok'}">${escapeHtml(res?.forensics?.cleanState || 'Scanned')}</span></div>
+            ${md5 ? `<div class="hairline-row"><span>MD5</span><span class="mono tiny">${escapeHtml(md5)}</span></div>` : ''}
+            <div class="hairline-row"><span>Metadata</span><span class="pill ${forensics?.hasExif ? '' : 'pill--ok'}">${escapeHtml(forensics?.cleanState || 'Scanned')}</span></div>
             ${hints.map((h) => `
               <div class="hairline-row">
                 <span class="tiny">${escapeHtml(h.source || 'Hint')}</span>
                 ${h.url ? `<button type="button" class="btn btn--sm" data-extract="${escapeHtml(h.url)}">Extract</button>` : `<span class="tiny">${escapeHtml(h.note || '')}</span>`}
               </div>
             `).join('')}
-            ${(res?.matches || []).map((m) => {
-              const thumb = m.previewUrl || m.thumbnail || '';
-              const metaParts = [m.engine, `${m.confidence || 0}%`];
-              if (m.episode) metaParts.push(`Ep ${m.episode}`);
-              if (m.atSec) metaParts.push(`${m.atSec}s`);
-              if (m.resolution && m.resolution !== 'x') metaParts.push(m.resolution);
-              const targetExtract = m.sourceUrl || m.postUrl || '';
-              return `
-                <div class="hairline-row hairline-row--wrap">
-                  <div class="cluster" style="flex-wrap:nowrap;min-inline-size:0;flex:1 1 200px;">
-                    ${thumb ? `<div class="lens-match-thumb"><img data-lens-thumb="1" src="${escapeHtml(thumb)}" alt="${escapeHtml(m.title || 'Match')}" referrerpolicy="no-referrer" decoding="async"></div>` : ''}
-                    <div class="stack-xs" style="min-inline-size:0;flex:1 1 auto;">
-                      <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(m.title || 'Visual Match')}</strong>
-                      <span class="tiny mono">${escapeHtml(metaParts.join(' · '))}</span>
-                    </div>
-                  </div>
-                  <div class="cluster">
-                    ${targetExtract ? `<button type="button" class="btn btn--sm btn--primary" data-extract="${escapeHtml(targetExtract)}">Extract</button>` : ''}
-                    ${m.postUrl ? `<a class="btn btn--sm" data-lens-ext="1" href="${escapeHtml(m.postUrl)}" target="_blank" rel="noopener noreferrer">Open</a>` : ''}
-                  </div>
-                </div>
-              `;
-            }).join('') || '<div class="hairline-row tiny">No direct Booru/IQDB/trace.moe match; launch direct visual search engines below.</div>'}
           </div>
-          ${renderEngineLinks(rawLinks, uploadError)}
+          <div id="t-ol-engines-slot">
+            <div class="scanner-bar" aria-hidden="true"></div>
+            <div class="pill">Uploading frame &amp; generating 7 direct search links...</div>
+          </div>
+          <div id="t-ol-matches-slot" class="hairline-list">
+            <div class="hairline-row tiny">Queued reverse DB lookups (Booru MD5 / IQDB / trace.moe)...</div>
+          </div>
         `;
         wireOutputEvents(out);
+
+        // Step 2: Upload fast & show 7 Visual Engine links IMMEDIATELY
+        const resolved = await resolveImageTarget(f, rawBytes, rawUrl);
+        const effectiveUrl = resolved.effectiveUrl || rawUrl;
+        const engSlot = out.querySelector('#t-ol-engines-slot');
+        const directLinks = effectiveUrl ? api.buildVisualEngineLinks(effectiveUrl) : [];
+        if (engSlot) {
+          engSlot.innerHTML = `
+            <div class="stack-sm">
+              ${renderEphemeralBadge(resolved.ephemeralUrl, resolved.ephemeralHost)}
+              ${renderEngineLinks(directLinks, resolved.uploadError)}
+            </div>
+          `;
+          wireOutputEvents(engSlot);
+        }
+
+        // Step 3: Run MD5 / IQDB / trace.moe asynchronously without blocking visual links (autoUpload: false prevents double upload!)
+        const matchesSlot = out.querySelector('#t-ol-matches-slot');
+        if (matchesSlot) {
+          matchesSlot.innerHTML = '<div class="hairline-row tiny">Querying Booru MD5 / IQDB / trace.moe...</div>';
+        }
+        const res = await api.inspectMediaOrigin({
+          bytes: rawBytes,
+          filename: f?.name || '',
+          imageUrl: effectiveUrl,
+          imageBlob: f || null,
+          mimeType: f?.type || 'image/jpeg',
+          autoUpload: false
+        });
+
+        if (matchesSlot) {
+          matchesSlot.innerHTML = (res?.matches || []).map((m) => {
+            const thumb = m.previewUrl || m.thumbnail || '';
+            const metaParts = [m.engine, `${m.confidence || 0}%`];
+            if (m.episode) metaParts.push(`Ep ${m.episode}`);
+            if (m.atSec) metaParts.push(`${m.atSec}s`);
+            if (m.resolution && m.resolution !== 'x') metaParts.push(m.resolution);
+            const targetExtract = m.sourceUrl || m.postUrl || '';
+            return `
+              <div class="hairline-row hairline-row--wrap">
+                <div class="cluster" style="flex-wrap:nowrap;min-inline-size:0;flex:1 1 200px;">
+                  ${thumb ? `<div class="lens-match-thumb"><img data-lens-thumb="1" src="${escapeHtml(thumb)}" alt="${escapeHtml(m.title || 'Match')}" referrerpolicy="no-referrer" decoding="async"></div>` : ''}
+                  <div class="stack-xs" style="min-inline-size:0;flex:1 1 auto;">
+                    <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(m.title || 'Visual Match')}</strong>
+                    <span class="tiny mono">${escapeHtml(metaParts.join(' · '))}</span>
+                  </div>
+                </div>
+                <div class="cluster">
+                  ${targetExtract ? `<button type="button" class="btn btn--sm btn--primary" data-extract="${escapeHtml(targetExtract)}">Extract</button>` : ''}
+                  ${m.postUrl ? `<a class="btn btn--sm" data-lens-ext="1" href="${escapeHtml(m.postUrl)}" target="_blank" rel="noopener noreferrer">Open</a>` : ''}
+                </div>
+              </div>
+            `;
+          }).join('') || '<div class="hairline-row tiny">No direct Booru/IQDB/trace.moe match — use the 7 direct Visual Engines above.</div>';
+          wireOutputEvents(matchesSlot);
+        }
       } catch (err) {
         out.innerHTML = `<div class="hairline-list"><div class="hairline-row tiny">${escapeHtml(err?.message || 'Origin scan failed.')}</div></div>`;
         toast(err?.message || 'Origin scan failed.', 'error');
@@ -278,9 +363,10 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       const rawUrl = urlInput.value.trim();
       if (!f && !rawUrl) return toast('Select an image file or paste an image URL.', 'error');
       setButtonsBusy(true);
+      out.innerHTML = '<div class="scanner-bar" aria-hidden="true"></div><div class="pill">Preparing direct search URLs...</div>';
       try {
-        const bytes = f ? new Uint8Array(await f.arrayBuffer()) : new Uint8Array(0);
-        const resolved = await resolveImageTarget(f, bytes, rawUrl);
+        const rawBytes = f ? new Uint8Array(await f.arrayBuffer()) : new Uint8Array(0);
+        const resolved = await resolveImageTarget(f, rawBytes, rawUrl);
         const effectiveUrl = resolved.effectiveUrl || rawUrl;
         const links = effectiveUrl ? api.buildVisualEngineLinks(effectiveUrl) : [];
         out.innerHTML = `
@@ -303,20 +389,26 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       <div class="stack-md">
         <div>
           <label class="field-label" for="t-lr-url">Shortlink or tracking URL (Safelinku, Boost.ink, vt.tiktok)</label>
-          <input class="field-input mono" id="t-lr-url" type="url" placeholder="https://sfl.gl/... or https://pin.it/..." value="${escapeHtml(prefill)}">
+          <div class="input-with-btn">
+            <input class="field-input mono" id="t-lr-url" type="url" placeholder="https://sfl.gl/... or https://pin.it/..." value="${escapeHtml(prefill)}">
+            <button type="button" class="btn btn--sm" id="t-lr-paste">Paste</button>
+          </div>
         </div>
         <button type="button" class="btn btn--primary" id="t-lr-run">Unwrap &amp; Strip Trackers</button>
         <div class="hairline-list" id="t-lr-out"><div class="hairline-row tiny">Waiting for URL</div></div>
       </div>
     `;
+    const urlInp = container.querySelector('#t-lr-url');
+    wirePasteButton(container.querySelector('#t-lr-paste'), urlInp, toast);
     container.querySelector('#t-lr-run').addEventListener('click', async () => {
-      const raw = container.querySelector('#t-lr-url').value.trim();
+      const raw = urlInp.value.trim();
       if (!raw) return toast('Enter a URL first.', 'error');
       const out = container.querySelector('#t-lr-out');
       out.innerHTML = '<div class="hairline-row tiny">Following hops &amp; decoding gateway...</div>';
       try {
         const res = await getScrapersApi().resolveLink(raw);
         const finalUrl = res?.finalUrl || '';
+        const hops = res?.hops || [];
         out.innerHTML = `
           <div class="hairline-row hairline-row--wrap">
             <strong style="word-break:break-all;min-inline-size:0;flex:1 1 auto;" class="mono">${escapeHtml(finalUrl || res?.error || 'Could not resolve')}</strong>
@@ -327,7 +419,8 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
               </div>
             ` : ''}
           </div>
-          <div class="hairline-row tiny">${(res?.hops || []).length} hop(s) · Trackers ${res?.strippedTrackers ? 'stripped' : 'clean'}</div>
+          <div class="hairline-row tiny">${hops.length} hop(s) · Trackers ${res?.strippedTrackers ? 'stripped' : 'clean'}</div>
+          ${hops.map((h, i) => `<div class="hairline-row tiny mono">${i + 1}. [${escapeHtml(h.step)}] ${escapeHtml(h.url)}</div>`).join('')}
         `;
         out.querySelector('#t-lr-copy')?.addEventListener('click', async () => {
           const ok = await writeClipboardText(finalUrl);
@@ -349,30 +442,65 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
           <input class="field-input mono" id="t-un-inp" placeholder="e.g. vexzha">
         </div>
         <button type="button" class="btn btn--primary" id="t-un-run">Scan 25 Sites + 9 Domains</button>
+        <div id="t-un-summary" class="chip-strip" hidden></div>
         <div id="t-un-list" class="hairline-list"></div>
       </div>
     `;
+    let lastScan = null;
+    let statusFilter = 'all';
+
+    function paintUsernameResults() {
+      if (!lastScan) return;
+      const summary = container.querySelector('#t-un-summary');
+      const list = container.querySelector('#t-un-list');
+      const allRows = [
+        ...(lastScan.domains || []).map((d) => ({ kind: 'domain', label: d.domain, url: '', status: d.status })),
+        ...(lastScan.platforms || []).map((p) => ({ kind: 'site', label: p.name, url: p.profileUrl, status: p.status }))
+      ];
+      const availCount = allRows.filter((r) => r.status === 'available').length;
+      const takenCount = allRows.filter((r) => r.status === 'taken' || r.status === 'registered').length;
+
+      summary.hidden = false;
+      summary.innerHTML = `
+        <button type="button" class="chip" data-uf="all" aria-pressed="${statusFilter === 'all'}">All (${allRows.length})</button>
+        <button type="button" class="chip" data-uf="available" aria-pressed="${statusFilter === 'available'}">Available (${availCount})</button>
+        <button type="button" class="chip" data-uf="taken" aria-pressed="${statusFilter === 'taken'}">Taken (${takenCount})</button>
+      `;
+      summary.querySelectorAll('[data-uf]').forEach((b) => {
+        b.addEventListener('click', () => { statusFilter = b.dataset.uf; paintUsernameResults(); });
+      });
+
+      const filtered = allRows.filter((r) => {
+        if (statusFilter === 'available') return r.status === 'available';
+        if (statusFilter === 'taken') return r.status === 'taken' || r.status === 'registered';
+        return true;
+      });
+      list.innerHTML = filtered.map((r) => `
+        <div class="hairline-row">
+          ${r.url
+            ? `<a href="${escapeHtml(r.url)}" data-un-ext="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.label)}</a>`
+            : `<span class="mono">${escapeHtml(r.label)}</span>`
+          }
+          <span class="pill ${r.status === 'available' ? 'pill--ok' : ''}">${escapeHtml(r.status)}</span>
+        </div>
+      `).join('') || '<div class="hairline-row tiny">No matching items.</div>';
+
+      list.querySelectorAll('[data-un-ext]').forEach((a) => {
+        if (isCapacitorNative()) {
+          a.addEventListener('click', (ev) => { ev.preventDefault(); openExternalUrl(a.href); });
+        }
+      });
+    }
+
     container.querySelector('#t-un-run').addEventListener('click', async () => {
       const handle = container.querySelector('#t-un-inp').value.trim().replace(/^@/, '');
       if (!handle) return toast('Enter a username first.', 'error');
       const list = container.querySelector('#t-un-list');
-      list.innerHTML = '<div class="hairline-row tiny">Probing platforms &amp; Cloudflare DoH...</div>';
+      container.querySelector('#t-un-summary').hidden = true;
+      list.innerHTML = '<div class="hairline-row tiny">Probing 25 platforms &amp; 9 Cloudflare DoH TLDs...</div>';
       try {
-        const res = await getScrapersApi().checkUsernameAcrossPlatforms(handle);
-        list.innerHTML = [
-          ...(res?.domains || []).map((d) => `
-            <div class="hairline-row">
-              <span class="mono">${escapeHtml(d.domain)}</span>
-              <span class="pill ${d.status === 'available' ? 'pill--ok' : ''}">${escapeHtml(d.status)}</span>
-            </div>
-          `),
-          ...(res?.platforms || []).map((p) => `
-            <div class="hairline-row">
-              <a href="${escapeHtml(p.profileUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(p.name)}</a>
-              <span class="pill ${p.status === 'available' ? 'pill--ok' : ''}">${escapeHtml(p.status)}</span>
-            </div>
-          `)
-        ].join('') || '<div class="hairline-row tiny">No results returned.</div>';
+        lastScan = await getScrapersApi().checkUsernameAcrossPlatforms(handle);
+        paintUsernameResults();
       } catch (err) {
         list.innerHTML = `<div class="hairline-row tiny">${escapeHtml(err?.message || 'Probe failed')}</div>`;
       }
@@ -384,46 +512,110 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
     container.innerHTML = `
       <div class="stack-md">
         <div>
-          <label class="field-label" for="t-tt-user">TikTok username</label>
-          <input class="field-input mono" id="t-tt-user" placeholder="e.g. tiktok">
+          <label class="field-label" for="t-tt-user">TikTok @username or profile URL</label>
+          <div class="input-with-btn">
+            <input class="field-input mono" id="t-tt-user" placeholder="e.g. fillavar or https://www.tiktok.com/@..." value="${escapeHtml(prefill)}">
+            <button type="button" class="btn btn--sm" id="t-tt-paste">Paste</button>
+          </div>
         </div>
         <button type="button" class="btn btn--primary" id="t-tt-run">Lookup Profile</button>
-        <div id="t-tt-out" class="hairline-list"></div>
+        <div id="t-tt-out" class="stack-sm"></div>
       </div>
     `;
-    container.querySelector('#t-tt-run').addEventListener('click', async () => {
-      const handle = container.querySelector('#t-tt-user').value.trim().replace(/^@/, '');
-      if (!handle) return toast('Enter a username.', 'error');
+    const userInp = container.querySelector('#t-tt-user');
+    wirePasteButton(container.querySelector('#t-tt-paste'), userInp, toast, { extractUrl: false });
+
+    async function runTikTokLookup() {
+      const raw = userInp.value.trim();
+      if (!raw) return toast('Enter a TikTok username or profile URL.', 'error');
       const out = container.querySelector('#t-tt-out');
-      out.innerHTML = '<div class="hairline-row tiny">Fetching profile...</div>';
+      out.innerHTML = '<div class="scanner-bar" aria-hidden="true"></div><div class="pill">Resolving TikTok profile intelligence...</div>';
       try {
-        const profileUrl = `https://www.tiktok.com/@${handle}`;
-        const res = await getScrapersApi().extract(profileUrl, { cookies: getCookiesForUrl(profileUrl) });
-        const stats = res?.stats || {};
-        const statText = [
-          stats.followers ? `${stats.followers} followers` : '',
-          stats.following ? `${stats.following} following` : '',
-          stats.likes ? `${stats.likes} likes` : ''
-        ].filter(Boolean).join(' · ');
-        out.innerHTML = `
-          <div class="hairline-row">
-            <div class="cluster" style="flex-wrap:nowrap;min-inline-size:0;flex:1 1 auto;">
-              ${res?.thumbnail ? `<div class="lens-match-thumb"><img id="t-tt-avatar" src="${escapeHtml(res.thumbnail)}" alt="@${escapeHtml(handle)}" referrerpolicy="no-referrer" decoding="async"></div>` : ''}
-              <div class="stack-xs" style="min-inline-size:0;">
-                <strong>${escapeHtml(res?.author || `@${handle}`)}</strong>
-                ${statText ? `<span class="tiny mono">${escapeHtml(statText)}</span>` : ''}
+        const res = await getScrapersApi().lookupTikTokProfile(raw, { cookies: getCookiesForUrl('https://www.tiktok.com/') });
+        if (!res?.ok) {
+          out.innerHTML = `
+            <div class="hairline-list">
+              <div class="hairline-row hairline-row--wrap">
+                <span class="tiny">${escapeHtml(res?.error || 'Lookup failed')}</span>
+                <button type="button" class="btn btn--sm" id="t-tt-sniff">Open in Live Sniffer</button>
               </div>
             </div>
-            <span class="pill">${escapeHtml(res?.platform || 'TikTok')}</span>
+          `;
+          out.querySelector('#t-tt-sniff')?.addEventListener('click', () => options.onExtractUrl?.(res?.sourceUrl || `https://www.tiktok.com/@${raw.replace(/^@/, '')}`));
+          return;
+        }
+        const p = res.profile || {};
+        const st = res.stats || {};
+        const avatarUrl = p.avatarUrl || res.thumbnail || '';
+        const profileUrl = p.profileUrl || res.sourceUrl || '';
+        const created = p.createdAt ? String(p.createdAt).slice(0, 10) : '';
+
+        out.innerHTML = `
+          <div class="stage-card">
+            <div class="stage-meta">
+              <div class="cluster" style="flex-wrap:nowrap;">
+                ${avatarUrl ? `<div class="profile-avatar-box"><img id="t-tt-avatar" src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(p.displayName || 'Avatar')}" referrerpolicy="no-referrer" decoding="async"></div>` : ''}
+                <div class="stack-xs" style="min-inline-size:0;flex:1 1 auto;">
+                  <strong style="font-size:1.05rem;">${escapeHtml(p.displayName || res.author)}</strong>
+                  <span class="tiny mono">${escapeHtml(res.authorHandle || `@${p.username || ''}`)}${p.verified ? ' · Verified' : ''}${p.isPrivate ? ' · Private' : ''}</span>
+                </div>
+              </div>
+
+              <div class="profile-stats-grid">
+                <div class="profile-stat-cell"><strong class="mono">${compactNum(st.followers)}</strong><span class="tiny">Followers</span></div>
+                <div class="profile-stat-cell"><strong class="mono">${compactNum(st.following)}</strong><span class="tiny">Following</span></div>
+                <div class="profile-stat-cell"><strong class="mono">${compactNum(st.likes)}</strong><span class="tiny">Likes</span></div>
+                <div class="profile-stat-cell"><strong class="mono">${compactNum(st.videos)}</strong><span class="tiny">Videos</span></div>
+              </div>
+
+              ${p.bio ? `<p class="section-sub" style="white-space:pre-line;">${escapeHtml(p.bio)}</p>` : ''}
+
+              <div class="hairline-list">
+                ${p.userId ? `<div class="hairline-row"><span>User ID</span><span class="mono tiny">${escapeHtml(p.userId)}</span></div>` : ''}
+                ${p.region || p.language ? `<div class="hairline-row"><span>Region / Lang</span><span class="mono tiny">${escapeHtml([p.region, p.language].filter(Boolean).join(' · '))}</span></div>` : ''}
+                ${created ? `<div class="hairline-row"><span>Created</span><span class="mono tiny">${escapeHtml(created)}</span></div>` : ''}
+                ${p.bioLink ? `<div class="hairline-row"><span>Bio Link</span><a href="${escapeHtml(p.bioLink)}" data-tt-ext="1" class="mono tiny" target="_blank" rel="noopener noreferrer">${escapeHtml(p.bioLink)}</a></div>` : ''}
+              </div>
+
+              <div class="cluster">
+                ${res.formats?.[0] ? `<button type="button" class="btn btn--sm btn--primary" id="t-tt-save-av">Save HD Avatar</button>` : ''}
+                ${p.bio ? `<button type="button" class="btn btn--sm" id="t-tt-copy-bio">Copy Bio</button>` : ''}
+                ${profileUrl ? `<a class="btn btn--sm" data-tt-ext="1" href="${escapeHtml(profileUrl)}" target="_blank" rel="noopener noreferrer">Open Profile</a>` : ''}
+                ${profileUrl ? `<button type="button" class="btn btn--sm" id="t-tt-sniff-vid">${iconSvg('sniffer', 14)} Sniff Videos</button>` : ''}
+              </div>
+            </div>
           </div>
-          <div class="hairline-row tiny">${escapeHtml(res?.caption || res?.error || 'Profile reachable via WebView Sniffer.')}</div>
         `;
         const avatarEl = out.querySelector('#t-tt-avatar');
-        if (avatarEl && res?.thumbnail) attachImageFallback(avatarEl, res.thumbnail, profileUrl);
+        if (avatarEl && avatarUrl) attachImageFallback(avatarEl, avatarUrl, profileUrl);
+        out.querySelector('#t-tt-save-av')?.addEventListener('click', () => {
+          downloadManager.enqueue(res, res.formats[0]);
+          toast('Saving HD avatar...');
+        });
+        out.querySelector('#t-tt-copy-bio')?.addEventListener('click', async () => {
+          const ok = await writeClipboardText(p.bio);
+          toast(ok ? 'Bio copied.' : 'Clipboard unavailable.', ok ? 'info' : 'error');
+        });
+        out.querySelector('#t-tt-sniff-vid')?.addEventListener('click', async () => {
+          const sn = await openLiveSniffer(profileUrl);
+          if (sn?.ok && sn?.streamUrl) {
+            options.onExtractUrl?.(sn.streamUrl);
+          } else if (sn?.webFallback) {
+            toast('Live WebView Sniffer runs on Android/iOS APK.');
+          }
+        });
+        out.querySelectorAll('[data-tt-ext]').forEach((a) => {
+          if (isCapacitorNative()) {
+            a.addEventListener('click', (ev) => { ev.preventDefault(); openExternalUrl(a.href); });
+          }
+        });
       } catch (err) {
-        out.innerHTML = `<div class="hairline-row tiny">${escapeHtml(err?.message || 'Lookup failed')}</div>`;
+        out.innerHTML = `<div class="hairline-list"><div class="hairline-row tiny">${escapeHtml(err?.message || 'Lookup failed')}</div></div>`;
       }
-    });
+    }
+
+    container.querySelector('#t-tt-run').addEventListener('click', runTikTokLookup);
+    if (prefill) runTikTokLookup();
     return;
   }
 
@@ -432,17 +624,23 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       <div class="stack-md">
         <div>
           <label class="field-label" for="t-ms-url">Target webpage URL</label>
-          <input class="field-input mono" id="t-ms-url" type="url" placeholder="https://..." value="${escapeHtml(prefill || 'https://')}">
+          <div class="input-with-btn">
+            <input class="field-input mono" id="t-ms-url" type="url" placeholder="https://..." value="${escapeHtml(prefill || 'https://')}">
+            <button type="button" class="btn btn--sm" id="t-ms-paste">Paste</button>
+          </div>
         </div>
         <div class="cluster">
           <button type="button" class="btn btn--primary" id="t-ms-native">Launch Live WebView Sniffer</button>
           <button type="button" class="btn" id="t-ms-scan">Quick HTML Scan</button>
         </div>
-        <div id="t-ms-out" class="hairline-list"><div class="hairline-row tiny">Live WebView intercepts .mp4 / .m3u8 / .mpd streams automatically and strips ad hosts.</div></div>
+        <div id="t-ms-out" class="hairline-list"><div class="hairline-row tiny">Live WebView loads JS-rendered pages (TikTok, IG, Anime, Movies) and captures .mp4 / .m3u8 / .mpd streams while stripping ads.</div></div>
       </div>
     `;
-    container.querySelector('#t-ms-native').addEventListener('click', async () => {
-      const url = container.querySelector('#t-ms-url').value.trim();
+    const urlInp = container.querySelector('#t-ms-url');
+    wirePasteButton(container.querySelector('#t-ms-paste'), urlInp, toast);
+
+    const launchNative = async () => {
+      const url = urlInp.value.trim();
       const res = await openLiveSniffer(url || 'https://');
       if (res?.ok && res?.streamUrl) {
         toast('Stream captured! Loading in Home...');
@@ -450,9 +648,11 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
         return;
       }
       if (res?.webFallback) toast('Native Live WebView opens inside Android/iOS APK; using Quick Scan here.');
-    });
+    };
+
+    container.querySelector('#t-ms-native').addEventListener('click', launchNative);
     container.querySelector('#t-ms-scan').addEventListener('click', async () => {
-      const url = container.querySelector('#t-ms-url').value.trim();
+      const url = urlInp.value.trim();
       if (!url) return toast('Enter URL first.', 'error');
       const out = container.querySelector('#t-ms-out');
       out.innerHTML = '<div class="hairline-row tiny">Scanning streams...</div>';
@@ -472,7 +672,8 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
                 <button type="button" class="btn btn--sm btn--primary" data-sn-dl="${idx}">Save</button>
               </div>
             `).join('')
-          : `<div class="hairline-row tiny">${escapeHtml(res.error || 'No direct stream; use Native Live WebView Sniffer on Android/iOS.')}</div>`;
+          : `<div class="hairline-row hairline-row--wrap"><span class="tiny">${escapeHtml(res.error || 'No direct stream found statically.')}</span><button type="button" class="btn btn--sm btn--primary" id="t-ms-retry-wv">Open WebView Sniffer</button></div>`;
+        out.querySelector('#t-ms-retry-wv')?.addEventListener('click', launchNative);
         out.querySelectorAll('[data-sn-dl]').forEach((b) => {
           b.addEventListener('click', () => {
             downloadManager.enqueue(res, cleanFormats[Number(b.dataset.snDl)]);
@@ -491,18 +692,32 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       <div class="stack-md">
         <div>
           <label class="field-label" for="t-hls-url">.m3u8 playlist URL</label>
-          <input class="field-input mono" id="t-hls-url" type="url" placeholder="https://.../playlist.m3u8">
+          <div class="input-with-btn">
+            <input class="field-input mono" id="t-hls-url" type="url" placeholder="https://.../playlist.m3u8" value="${escapeHtml(prefill)}">
+            <button type="button" class="btn btn--sm" id="t-hls-paste">Paste</button>
+          </div>
         </div>
         <button type="button" class="btn btn--primary" id="t-hls-run">Download &amp; Fuse Segments</button>
+        <div class="queue-track" id="t-hls-bar" hidden><div class="queue-fill" id="t-hls-fill" style="transform:scaleX(0);"></div></div>
         <div class="hairline-list"><div class="hairline-row tiny" id="t-hls-log">Idle</div></div>
+        <div id="t-hls-saved"></div>
       </div>
     `;
+    const urlInp = container.querySelector('#t-hls-url');
+    wirePasteButton(container.querySelector('#t-hls-paste'), urlInp, toast);
+
     container.querySelector('#t-hls-run').addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
-      const url = container.querySelector('#t-hls-url').value.trim();
+      const url = urlInp.value.trim();
       if (!url) return toast('Enter a .m3u8 URL first.', 'error');
       const log = container.querySelector('#t-hls-log');
+      const bar = container.querySelector('#t-hls-bar');
+      const fill = container.querySelector('#t-hls-fill');
+      const savedSlot = container.querySelector('#t-hls-saved');
       btn.disabled = true;
+      savedSlot.innerHTML = '';
+      bar.hidden = false;
+      fill.style.transform = 'scaleX(0.05)';
       log.textContent = 'Parsing playlist...';
       try {
         const manifestText = await fetchTextSafe(url);
@@ -517,7 +732,9 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
         }
         const chunks = [];
         for (let i = 0; i < parsed.segments.length; i++) {
-          log.textContent = `Fetching segment ${i + 1}/${parsed.segments.length}`;
+          const pct = Math.round(((i + 1) / parsed.segments.length) * 100);
+          log.textContent = `Fetching segment ${i + 1}/${parsed.segments.length} (${pct}%)`;
+          fill.style.transform = `scaleX(${Math.max(0.05, (i + 1) / parsed.segments.length)})`;
           const segBytes = await fetchMediaBytes(parsed.segments[i], { Referer: url });
           if (segBytes && segBytes.length) chunks.push(segBytes);
         }
@@ -526,13 +743,15 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
         const merged = new Uint8Array(total);
         let off = 0;
         for (const c of chunks) { merged.set(c, off); off += c.length; }
-        await saveBytesToDevice(merged, `vexzha_hls_${Date.now()}.ts`, 'video/mp2t');
-        log.textContent = `Fused ${chunks.length} segments.`;
+        const saved = await saveBytesToDevice(merged, `vexzha_hls_${Date.now()}.ts`, 'video/mp2t', settings.storageFolder, { saveToPhotos: false, notify: true });
+        log.textContent = `Fused ${chunks.length} segments (${formatBytes(merged.length)}).`;
+        renderSavedBanner(savedSlot, saved, `${chunks.length} segments`);
         toast('HLS stream saved.');
       } catch (err) {
         log.textContent = err.message || 'HLS fetch blocked';
         toast(log.textContent, 'error');
       } finally {
+        bar.hidden = true;
         btn.disabled = false;
       }
     });
@@ -540,6 +759,7 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
   }
 
   if (toolId === 'waguri-diagnostics') {
+    const hasNative = Boolean(getVexzhaNative());
     container.innerHTML = `
       <div class="stack-md">
         <div>
@@ -551,7 +771,11 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
           <button type="button" class="btn btn--sm" id="t-dg-probe">Check Optional Sidecars</button>
           <button type="button" class="btn btn--sm" id="t-dg-dump">Dump Crash Log</button>
         </div>
-        <div class="hairline-list" id="t-dg-out"><div class="hairline-row tiny">Standalone device engines ready. Sidecars optional.</div></div>
+        <div class="hairline-list" id="t-dg-out">
+          <div class="hairline-row"><span>Version</span><span class="pill mono">0.2.0-alpha.3</span></div>
+          <div class="hairline-row"><span>Native Android/iOS Bridge</span><span class="pill ${hasNative ? 'pill--ok' : ''}">${hasNative ? 'Active' : 'Web Mode'}</span></div>
+        </div>
+        <div id="t-dg-saved"></div>
       </div>
     `;
     const out = container.querySelector('#t-dg-out');
@@ -578,10 +802,15 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       `;
     });
     container.querySelector('#t-dg-dump').addEventListener('click', async () => {
+      const savedSlot = container.querySelector('#t-dg-saved');
       const d = await dumpDeviceDiagnostics();
-      if (d?.ok) return toast(`Saved diagnostic log: ${d.path}`);
-      const payload = JSON.stringify({ version: '0.2.0-alpha.2', ua: navigator.userAgent, time: new Date().toISOString(), platforms: getScrapersApi()?.PLATFORM_CATALOG?.length || 72 }, null, 2);
-      await saveBytesToDevice(new TextEncoder().encode(payload), `vexzha-diag-${Date.now()}.txt`, 'text/plain');
+      if (d?.ok) {
+        renderSavedBanner(savedSlot, { filename: 'Diagnostic Report', displayPath: d.path, uri: d.path, mime: 'text/plain' });
+        return toast(`Saved diagnostic log: ${d.path}`);
+      }
+      const payload = JSON.stringify({ version: '0.2.0-alpha.3', ua: navigator.userAgent, time: new Date().toISOString(), platforms: getScrapersApi()?.PLATFORM_CATALOG?.length || 72 }, null, 2);
+      const saved = await saveBytesToDevice(new TextEncoder().encode(payload), `vexzha-diag-${Date.now()}.txt`, 'text/plain', settings.storageFolder, { saveToPhotos: false, notify: true });
+      renderSavedBanner(savedSlot, saved);
       toast('Exported diagnostic log.');
     });
   }

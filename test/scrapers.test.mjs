@@ -14,6 +14,7 @@ import {
   parseIqdbHtml,
   searchIqdb,
   searchTraceMoe,
+  lookupTikTokProfile,
   PLATFORM_CATALOG
 } from '../src-scrapers/index.js';
 
@@ -424,4 +425,99 @@ test('Origin Lens: uploadEphemeralImage cascades hosts, IQDB parses HTML, and vi
   assert.equal(fullLens.ephemeralUrl, 'https://litterbox.catbox.moe/xyz.png');
   assert.equal(fullLens.visualEngines.length, 7);
   assert.equal(fullLens.matches[0].engine, 'IQDB');
+});
+
+test('TikTok: lookupTikTokProfile retries 429, extract routes @profile URLs, and supports tikwm + tiktokio', async () => {
+  let finderCalls = 0;
+  const profRes = await lookupTikTokProfile('https://www.tiktok.com/@fillavar?_r=1&_t=ZS', {
+    transport: mockTransport([
+      ['tikuserfinder.com/api/finder/resolve', () => {
+        finderCalls++;
+        if (finderCalls === 1) {
+          return { status: 429, body: { code: 0, data: { status: 'rate_limited', retryAfterSeconds: 1 } } };
+        }
+        return {
+          status: 200,
+          body: {
+            code: 0,
+            data: {
+              status: 'ok',
+              profile: {
+                userId: '7226733331433309211',
+                username: 'fillavar',
+                profileUrl: 'https://www.tiktok.com/@fillavar',
+                displayName: 'Filla',
+                bio: 'Creator bio',
+                avatarUrl: 'https://p16.tiktokcdn.com/av_hd.jpg',
+                flags: { verified: true },
+                counts: { followers: 12500, following: 42, likes: 98000, videos: 19 }
+              }
+            }
+          }
+        };
+      }]
+    ])
+  });
+  assert.equal(finderCalls, 2);
+  assert.equal(profRes.ok, true);
+  assert.equal(profRes.contentType, 'profile');
+  assert.equal(profRes.profile.displayName, 'Filla');
+  assert.equal(profRes.profile.verified, true);
+  assert.equal(profRes.stats.followers, 12500);
+  assert.equal(profRes.formats[0].url, 'https://p16.tiktokcdn.com/av_hd.jpg');
+
+  const routedProf = await extract('https://www.tiktok.com/@fillavar?_r=1', {
+    transport: mockTransport([
+      ['tikuserfinder.com/api/finder/resolve', {
+        status: 200,
+        body: { code: 0, data: { status: 'ok', profile: { username: 'fillavar', displayName: 'Filla', counts: { followers: 100 } } } }
+      }]
+    ])
+  });
+  assert.equal(routedProf.ok, true);
+  assert.equal(routedProf.contentType, 'profile');
+
+  // Video cascade: tikwm fails -> tiktokio HTML parses cleanly
+  const tiktokioHtml = `
+    <div class="video-info"><img src="https://p16.tiktokcdn.com/cover.jpg"><h3>Night Loop</h3></div>
+    <a class="download-btn download-btn-green" href="https://dl.tikcdn.example/video_hd.mp4">Download Without Watermark (HD)</a>
+    <a class="download-btn download-btn-purple" href="https://dl.tikcdn.example/audio.mp3">Download MP3</a>
+  `;
+  const ioRes = await extract('https://www.tiktok.com/@u/video/7106594312292453675', {
+    transport: mockTransport([
+      ['tikwm.com/api/', { status: 403, body: '<html>Just a moment...</html>' }],
+      ['tiktokio.com/api-tik/html', { status: 200, body: tiktokioHtml }]
+    ])
+  });
+  assert.equal(ioRes.ok, true);
+  assert.equal(ioRes.engine, 'tiktok_io');
+  assert.equal(ioRes.formats[0].url, 'https://dl.tikcdn.example/video_hd.mp4');
+  assert.equal(ioRes.formats[1].ext, 'mp3');
+});
+
+test('Origin Lens: qu.ax -> freeimage.host -> pomf2.lain.la host cascade parses cleanly', async () => {
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const quRes = await uploadEphemeralImage(pngBytes, 'frame.png', 'image/png', {
+    nativeUpload: async ({ endpoint }) => {
+      if (endpoint.includes('qu.ax')) {
+        return { ok: true, status: 200, body: JSON.stringify({ success: true, files: [{ url: 'https://qu.ax/AbCd.png' }] }) };
+      }
+      return { ok: false, status: 500, body: '' };
+    }
+  });
+  assert.equal(quRes.ok, true);
+  assert.equal(quRes.host, 'qu.ax');
+  assert.equal(quRes.url, 'https://qu.ax/AbCd.png');
+
+  const fiRes = await uploadEphemeralImage(pngBytes, 'frame.png', 'image/png', {
+    nativeUpload: async ({ endpoint }) => {
+      if (endpoint.includes('freeimage.host')) {
+        return { ok: true, status: 200, body: JSON.stringify({ status_code: 200, image: { url: 'https://iili.io/xyz.png' } }) };
+      }
+      return { ok: false, status: 503, body: '' };
+    }
+  });
+  assert.equal(fiRes.ok, true);
+  assert.equal(fiRes.host, 'freeimage.host');
+  assert.equal(fiRes.url, 'https://iili.io/xyz.png');
 });

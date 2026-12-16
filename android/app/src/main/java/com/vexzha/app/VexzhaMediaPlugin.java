@@ -119,12 +119,15 @@ public class VexzhaMediaPlugin extends Plugin {
 
                 byte[] bytes = java.nio.file.Files.readAllBytes(outFile.toPath());
                 String outName = "vexzha_audio_" + System.currentTimeMillis() + ".m4a";
-                Uri uri = MediaPaths.writeBytesToDownloads(getContext(), outName, "audio/mp4", bytes);
+                MediaPaths.SavedResult saved = MediaPaths.writeBytesWithResult(getContext(), outName, "audio/mp4", bytes, false);
+                VexzhaNotifications.showComplete(getContext(), 6101, saved.filename, saved.displayPath, saved.uri, saved.mime);
 
                 JSObject out = new JSObject();
                 out.put("ok", true);
-                out.put("filename", outName);
-                out.put("uri", uri.toString());
+                out.put("filename", saved.filename);
+                out.put("uri", saved.uri.toString());
+                out.put("displayPath", saved.displayPath);
+                out.put("mime", saved.mime);
                 out.put("bytes", bytes.length);
                 call.resolve(out);
             } catch (Exception e) {
@@ -206,12 +209,15 @@ public class VexzhaMediaPlugin extends Plugin {
 
                 byte[] bytes = java.nio.file.Files.readAllBytes(outFile.toPath());
                 String outName = "vexzha_video_" + System.currentTimeMillis() + ".mp4";
-                Uri uri = MediaPaths.writeBytesToDownloads(getContext(), outName, "video/mp4", bytes);
+                MediaPaths.SavedResult saved = MediaPaths.writeBytesWithResult(getContext(), outName, "video/mp4", bytes, true);
+                VexzhaNotifications.showComplete(getContext(), 6102, saved.filename, saved.displayPath, saved.uri, saved.mime);
 
                 JSObject out = new JSObject();
                 out.put("ok", true);
-                out.put("filename", outName);
-                out.put("uri", uri.toString());
+                out.put("filename", saved.filename);
+                out.put("uri", saved.uri.toString());
+                out.put("displayPath", saved.displayPath);
+                out.put("mime", saved.mime);
                 out.put("bytes", bytes.length);
                 call.resolve(out);
             } catch (Exception e) {
@@ -244,6 +250,7 @@ public class VexzhaMediaPlugin extends Plugin {
                 renderer = new PdfRenderer(pfd);
                 int count = renderer.getPageCount();
                 JSArray pagesArr = new JSArray();
+                MediaPaths.SavedResult firstSaved = null;
 
                 for (int i = 0; i < count; i++) {
                     PdfRenderer.Page page = renderer.openPage(i);
@@ -258,14 +265,22 @@ public class VexzhaMediaPlugin extends Plugin {
                     bmp.compress(Bitmap.CompressFormat.PNG, 95, baos);
                     bmp.recycle();
                     byte[] png = baos.toByteArray();
-                    MediaPaths.writeBytesToDownloads(getContext(), "vexzha_page_" + (i + 1) + ".png", "image/png", png);
+                    MediaPaths.SavedResult saved = MediaPaths.writeBytesWithResult(getContext(), "vexzha_page_" + (i + 1) + ".png", "image/png", png, true);
+                    if (firstSaved == null) firstSaved = saved;
                     if (i < 12) pagesArr.put(Base64.encodeToString(png, Base64.NO_WRAP));
+                }
+
+                if (firstSaved != null) {
+                    VexzhaNotifications.showComplete(getContext(), 6103, count + " rendered page(s)", "Pictures/Vexzha/", firstSaved.uri, firstSaved.mime);
                 }
 
                 JSObject out = new JSObject();
                 out.put("ok", true);
                 out.put("count", count);
                 out.put("pages", pagesArr);
+                out.put("displayPath", "Pictures/Vexzha/");
+                out.put("uri", firstSaved != null ? firstSaved.uri.toString() : "");
+                out.put("mime", "image/png");
                 call.resolve(out);
             } catch (Exception e) {
                 call.reject("PdfRenderer failed: " + e.getMessage());
@@ -323,12 +338,15 @@ public class VexzhaMediaPlugin extends Plugin {
                 outDoc.writeTo(pdfBytes);
                 String outName = "vexzha_compressed_" + System.currentTimeMillis() + ".pdf";
                 byte[] finalBytes = pdfBytes.toByteArray();
-                Uri uri = MediaPaths.writeBytesToDownloads(getContext(), outName, "application/pdf", finalBytes);
+                MediaPaths.SavedResult saved = MediaPaths.writeBytesWithResult(getContext(), outName, "application/pdf", finalBytes, false);
+                VexzhaNotifications.showComplete(getContext(), 6104, saved.filename, saved.displayPath, saved.uri, saved.mime);
 
                 JSObject out = new JSObject();
                 out.put("ok", true);
-                out.put("filename", outName);
-                out.put("uri", uri.toString());
+                out.put("filename", saved.filename);
+                out.put("uri", saved.uri.toString());
+                out.put("displayPath", saved.displayPath);
+                out.put("mime", saved.mime);
                 out.put("bytes", finalBytes.length);
                 call.resolve(out);
             } catch (Exception e) {

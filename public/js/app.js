@@ -1,4 +1,5 @@
 import { setLanguage, t } from './i18n/index.js';
+import { escapeHtml, formatBytes } from './utils/filename.js';
 import { getSettings } from './utils/storage.js';
 import { initHomeView } from './modules/home.js';
 import { initToolsView } from './modules/tools/index.js';
@@ -6,15 +7,42 @@ import { initLibraryView } from './modules/library.js';
 import { initSettingsView } from './modules/settings.js';
 import { createPlayerController } from './modules/player.js';
 import { downloadManager } from './modules/downloadManager.js';
-import { openLiveSniffer, setRecentsPrivacyHidden, syncSafeAreaInsets } from './bridge/nativeBridge.js';
+import { openLiveSniffer, openSavedFile, setRecentsPrivacyHidden, shareSavedFile, syncSafeAreaInsets, triggerHaptic } from './bridge/nativeBridge.js';
 
 const toastsEl = document.getElementById('vx-toasts');
-function toast(message, kind = 'info') {
+function toast(message, kind = 'info', opts = {}) {
   const el = document.createElement('div');
-  el.className = `toast${kind === 'error' ? ' toast--err' : ''}`;
-  el.textContent = message;
+  const hasRich = Boolean(opts.subtitle || (opts.actions && opts.actions.length));
+  el.className = `toast${kind === 'error' ? ' toast--err' : ''}${hasRich ? ' toast--card' : ''}`;
+
+  if (!hasRich) {
+    el.textContent = message;
+  } else {
+    el.innerHTML = `
+      <div class="toast-head">
+        <strong>${escapeHtml(message)}</strong>
+        <button type="button" class="toast-x" aria-label="Dismiss">&times;</button>
+      </div>
+      ${opts.subtitle ? `<div class="toast-sub mono">${escapeHtml(opts.subtitle)}</div>` : ''}
+      ${opts.actions?.length ? `
+        <div class="toast-actions">
+          ${opts.actions.map((a, idx) => `<button type="button" class="btn btn--sm ${a.primary ? 'btn--primary' : ''}" data-tact="${idx}">${escapeHtml(a.label)}</button>`).join('')}
+        </div>
+      ` : ''}
+    `;
+    el.querySelector('.toast-x')?.addEventListener('click', () => el.remove());
+    el.querySelectorAll('[data-tact]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const act = opts.actions[Number(b.dataset.tact)];
+        el.remove();
+        act?.onClick?.();
+      });
+    });
+  }
+
   toastsEl.appendChild(el);
-  setTimeout(() => el.remove(), 3400);
+  const ttl = opts.durationMs || (hasRich ? 6400 : 3400);
+  setTimeout(() => el.remove(), ttl);
 }
 
 // Native <dialog closedby="any"> + JS light-dismiss + exit transition fallback
@@ -78,10 +106,6 @@ const settings = getSettings();
 setLanguage(settings.lang);
 setRecentsPrivacyHidden(Boolean(settings.recentsPrivacy));
 syncSafeAreaInsets();
-window.addEventListener('resize', () => syncSafeAreaInsets(), { passive: true });
-globalThis.Capacitor?.Plugins?.App?.addListener?.('appStateChange', ({ isActive }) => {
-  if (isActive) syncSafeAreaInsets();
-});
 
 if (!CSS.supports('container-type', 'scroll-state')) {
   const topbar = document.getElementById('vx-topbar');
@@ -119,13 +143,19 @@ if (typeof ResizeObserver !== 'undefined' && bottomZoneEl) {
 const dockTabs = [...document.querySelectorAll('.dock-tab')];
 const panels = [...document.querySelectorAll('.view-panel')];
 const thumbIntake = document.getElementById('vx-thumb-intake');
+const libBadge = document.getElementById('vx-lib-badge');
 let activeTab = 'home';
+
+function setLibraryBadge(visible) {
+  if (libBadge) libBadge.hidden = !visible;
+}
 
 function applyTabDom(tabName) {
   activeTab = tabName;
   dockTabs.forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === tabName)));
   panels.forEach((p) => { p.hidden = p.dataset.view !== tabName; });
   if (thumbIntake) thumbIntake.hidden = tabName !== 'home';
+  if (tabName === 'library') setLibraryBadge(false);
   const activePanel = panels.find((p) => p.dataset.view === tabName);
   activePanel?.focus({ preventScroll: true });
   requestAnimationFrame(updateDockClearance);
@@ -144,6 +174,7 @@ function switchTab(tabName) {
 let homeApi;
 let toolsApi;
 let libraryApi;
+let settingsApi;
 
 const player = createPlayerController({
   toast,
@@ -158,6 +189,13 @@ homeApi = initHomeView(document.getElementById('view-home'), openSheet, toast, {
   onOpenTool: (toolId, prefill = '') => {
     switchTab('tools');
     toolsApi?.openTool(toolId, prefill);
+  },
+  onOpenLibrary: () => {
+    switchTab('library');
+    libraryApi?.refresh();
+  },
+  onOpenDomains: () => {
+    settingsApi?.openDomainsCatalog?.();
   }
 });
 
@@ -183,7 +221,7 @@ libraryApi = initLibraryView(document.getElementById('view-library'), openSheet,
   }
 });
 
-initSettingsView(document.getElementById('view-settings'), openSheet, toast, {
+settingsApi = initSettingsView(document.getElementById('view-settings'), openSheet, toast, {
   closeSheet,
   onLocaleChanged: refreshI18nLabels
 });
@@ -213,7 +251,7 @@ document.getElementById('btn-top-sniffer').addEventListener('click', async () =>
   }
 });
 
-// Live Transfer Progress Strip above Dock
+// Live Transfer Progress Strip + Completion Notifications
 const queueStrip = document.getElementById('vx-queue-strip');
 const queueLabel = document.getElementById('vx-queue-label');
 const queuePct = document.getElementById('vx-queue-pct');
@@ -227,9 +265,54 @@ downloadManager.subscribe((snap) => {
   queueFill.style.transform = `scaleX(${Math.max(0.04, pct / 100)})`;
 });
 
+downloadManager.onEvent(({ type, task }) => {
+  if (type === 'done') {
+    triggerHaptic('heavy');
+    if (activeTab !== 'library') setLibraryBadge(true);
+    const sizeText = task.total ? ` (${formatBytes(task.total)})` : '';
+    const locText = task.displayPath || task.filename;
+    const actions = [];
+    if (task.uri) {
+      actions.push({ label: 'Open', primary: true, onClick: () => openSavedFile(task.uri, task.mime || '*/*') });
+      actions.push({ label: 'Share', onClick: () => shareSavedFile(task.uri, task.mime || '*/*', task.filename) });
+    }
+    actions.push({ label: 'Library', primary: !task.uri, onClick: () => { switchTab('library'); libraryApi?.refresh(); } });
+    toast(`Saved ${task.filename}${sizeText}`, 'info', {
+      subtitle: `Location: ${locText}`,
+      actions,
+      durationMs: 6500
+    });
+    homeApi?.notifyDownloadComplete?.(task);
+    libraryApi?.refresh?.();
+  } else if (type === 'error') {
+    toast(`Download failed: ${task.error || task.filename}`, 'error', {
+      subtitle: task.filename,
+      actions: [{ label: 'Retry', primary: true, onClick: () => downloadManager.retryTask(task.id) }],
+      durationMs: 5500
+    });
+  }
+});
+
 queueStrip.addEventListener('click', () => {
   switchTab('library');
   libraryApi?.openQueue();
+});
+
+// Live Clipboard & Safe-Area Refresh on App Resume / Window Focus
+const refreshOnResume = () => {
+  syncSafeAreaInsets();
+  homeApi?.peekClipboard?.();
+};
+window.addEventListener('resize', () => syncSafeAreaInsets(), { passive: true });
+window.addEventListener('vexzhaWindowFocus', refreshOnResume);
+window.addEventListener('focus', refreshOnResume);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refreshOnResume();
+});
+globalThis.Capacitor?.Plugins?.App?.addListener?.('appStateChange', ({ isActive }) => {
+  if (isActive) {
+    setTimeout(refreshOnResume, 140);
+  }
 });
 
 // Deep-link / iOS Shortcuts URL (?url= or vexzha://extract?url=)

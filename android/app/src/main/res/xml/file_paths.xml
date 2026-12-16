@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <external-path name="downloads" path="Download/Vexzha/" />
+    <external-path name="pictures" path="Pictures/Vexzha/" />
+    <external-path name="movies" path="Movies/Vexzha/" />
+    <external-path name="external_all" path="." />
     <cache-path name="cache" path="." />
 </paths>

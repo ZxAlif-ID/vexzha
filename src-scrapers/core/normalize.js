@@ -121,7 +121,8 @@ export function buildMediaResult(fields = {}) {
     items,
     formats,
     sourceUrl: String(fields.sourceUrl || '').trim(),
-    warnings: Array.isArray(fields.warnings) ? fields.warnings : []
+    warnings: Array.isArray(fields.warnings) ? fields.warnings : [],
+    ...(fields.profile ? { profile: fields.profile } : {})
   };
 }
 

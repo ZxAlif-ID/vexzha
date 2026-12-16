@@ -1,6 +1,8 @@
 import { formatBytes } from '../../utils/filename.js';
+import { getSettings } from '../../utils/storage.js';
 import { buildPdfFromImages, buildPdfFromJpegs } from '../../utils/pdfWriter.js';
 import { bytesToBase64, getVexzhaMedia, saveBytesToDevice } from '../../bridge/nativeBridge.js';
+import { renderFileDropHtml, renderSavedBanner, wireFileDrop } from './fileDrop.js';
 
 export function extractJpegFramesFromPdfBytes(pdfBytes) {
   const frames = [];
@@ -19,13 +21,19 @@ export function extractJpegFramesFromPdfBytes(pdfBytes) {
 }
 
 export function renderPdfTool(toolId, container, toast) {
+  const settings = getSettings();
+
   if (toolId === 'images-to-pdf') {
     container.innerHTML = `
       <div class="stack-md">
-        <div>
-          <label class="field-label" for="t-i2p-files">Select images (JPG, PNG, WebP)</label>
-          <input class="field-input" id="t-i2p-files" type="file" accept="image/*" multiple>
-        </div>
+        ${renderFileDropHtml({
+          id: 't-i2p-files',
+          label: 'Select images (JPG, PNG, WebP)',
+          accept: 'image/*',
+          multiple: true,
+          previewImage: true,
+          hint: 'Pick one or more images'
+        })}
         <div>
           <label class="field-label" for="t-i2p-preset">Page layout</label>
           <select class="field-select" id="t-i2p-preset">
@@ -35,14 +43,18 @@ export function renderPdfTool(toolId, container, toast) {
           </select>
         </div>
         <button type="button" class="btn btn--primary" id="t-i2p-run">Create PDF</button>
+        <div id="t-i2p-saved"></div>
       </div>
     `;
 
+    const fileInput = wireFileDrop(container, 't-i2p-files');
     container.querySelector('#t-i2p-run').addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
-      const files = [...(container.querySelector('#t-i2p-files').files || [])];
+      const files = [...(fileInput.files || [])];
       if (!files.length) return toast('Pick at least one image.', 'error');
+      const savedSlot = container.querySelector('#t-i2p-saved');
       btn.disabled = true;
+      savedSlot.innerHTML = '';
       try {
         const frames = [];
         for (const f of files) {
@@ -50,7 +62,8 @@ export function renderPdfTool(toolId, container, toast) {
         }
         const preset = container.querySelector('#t-i2p-preset').value;
         const pdfBytes = await buildPdfFromImages(frames, { preset });
-        await saveBytesToDevice(pdfBytes, `vexzha_pack_${frames.length}p.pdf`, 'application/pdf');
+        const res = await saveBytesToDevice(pdfBytes, `vexzha_pack_${frames.length}p.pdf`, 'application/pdf', settings.storageFolder, { saveToPhotos: false, notify: true });
+        renderSavedBanner(savedSlot, res, `${frames.length} pages`);
         toast(`Created PDF (${frames.length} pages, ${formatBytes(pdfBytes.length)})`);
       } catch (err) {
         toast(err?.message || 'PDF creation failed.', 'error');
@@ -64,10 +77,12 @@ export function renderPdfTool(toolId, container, toast) {
   if (toolId === 'pdf-compressor') {
     container.innerHTML = `
       <div class="stack-md">
-        <div>
-          <label class="field-label" for="t-pc-file">Select PDF</label>
-          <input class="field-input" id="t-pc-file" type="file" accept="application/pdf,.pdf">
-        </div>
+        ${renderFileDropHtml({
+          id: 't-pc-file',
+          label: 'Select PDF document',
+          accept: 'application/pdf,.pdf',
+          hint: 'Pick a .pdf file'
+        })}
         <div>
           <label class="field-label" for="t-pc-preset">Compression profile</label>
           <select class="field-select" id="t-pc-preset">
@@ -77,15 +92,22 @@ export function renderPdfTool(toolId, container, toast) {
           </select>
         </div>
         <button type="button" class="btn btn--primary" id="t-pc-run">Compress PDF</button>
-        <div class="hairline-list"><div class="hairline-row tiny" id="t-pc-stat">Uses native Android/iOS PDF renderer when on-device.</div></div>
+        <div class="hairline-list"><div class="hairline-row tiny" id="t-pc-stat">Uses native Android PdfRenderer or JPEG frame recompression.</div></div>
+        <div id="t-pc-saved"></div>
       </div>
     `;
 
+    const fileInput = wireFileDrop(container, 't-pc-file');
     container.querySelector('#t-pc-run').addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
-      const file = container.querySelector('#t-pc-file').files?.[0];
+      const file = fileInput.files?.[0];
       if (!file) return toast('Select a PDF first.', 'error');
+      const statEl = container.querySelector('#t-pc-stat');
+      const savedSlot = container.querySelector('#t-pc-saved');
       btn.disabled = true;
+      savedSlot.innerHTML = '';
+      statEl.textContent = 'Compressing PDF...';
+      let nativeErr = '';
       try {
         const q = Number(container.querySelector('#t-pc-preset').value) || 0.6;
         const raw = new Uint8Array(await file.arrayBuffer());
@@ -97,15 +119,22 @@ export function renderPdfTool(toolId, container, toast) {
               : { base64: bytesToBase64(raw), filename: file.name, quality: Math.round(q * 100) };
             const out = await nativeMedia.compressPdf(payload);
             if (out?.ok) {
-              container.querySelector('#t-pc-stat').textContent = `Compressed cleanly: ${out.filename}`;
+              statEl.textContent = `${formatBytes(raw.length)} -> ${formatBytes(out.bytes || 0)}`;
+              renderSavedBanner(savedSlot, out);
               toast('Compressed via native PdfRenderer.');
               return;
             }
-          } catch {}
+          } catch (e) {
+            nativeErr = e?.message || '';
+          }
         }
 
         const rawFrames = extractJpegFramesFromPdfBytes(raw);
-        if (!rawFrames.length) return toast('Vector/text-only PDF requires native Android/iOS build.', 'error');
+        if (!rawFrames.length) {
+          const msg = nativeErr || 'Vector/text PDF compression requires native Android PdfRenderer (open in Android APK).';
+          statEl.textContent = msg;
+          return toast(msg, 'error');
+        }
         const recompressed = [];
         for (const frame of rawFrames) {
           const bmp = await createImageBitmap(new Blob([frame], { type: 'image/jpeg' }));
@@ -119,11 +148,13 @@ export function renderPdfTool(toolId, container, toast) {
           recompressed.push({ bytes: new Uint8Array(await blob.arrayBuffer()) });
         }
         const outPdf = buildPdfFromJpegs(recompressed, { preset: 'fit' });
-        await saveBytesToDevice(outPdf, `${file.name.replace(/\.pdf$/i, '')}_compressed.pdf`, 'application/pdf');
-        container.querySelector('#t-pc-stat').textContent = `${formatBytes(raw.length)} -> ${formatBytes(outPdf.length)}`;
+        const saved = await saveBytesToDevice(outPdf, `${file.name.replace(/\.pdf$/i, '')}_compressed.pdf`, 'application/pdf', settings.storageFolder, { saveToPhotos: false, notify: true });
+        statEl.textContent = `${formatBytes(raw.length)} -> ${formatBytes(outPdf.length)}`;
+        renderSavedBanner(savedSlot, saved);
         toast('Compressed PDF saved.');
       } catch (err) {
-        toast(err?.message || 'PDF compression failed.', 'error');
+        statEl.textContent = err?.message || 'PDF compression failed.';
+        toast(statEl.textContent, 'error');
       } finally {
         btn.disabled = false;
       }
@@ -134,10 +165,12 @@ export function renderPdfTool(toolId, container, toast) {
   if (toolId === 'pdf-to-images') {
     container.innerHTML = `
       <div class="stack-md">
-        <div>
-          <label class="field-label" for="t-p2i-file">Select PDF</label>
-          <input class="field-input" id="t-p2i-file" type="file" accept="application/pdf,.pdf">
-        </div>
+        ${renderFileDropHtml({
+          id: 't-p2i-file',
+          label: 'Select PDF document',
+          accept: 'application/pdf,.pdf',
+          hint: 'Pick a .pdf file'
+        })}
         <div>
           <label class="field-label" for="t-p2i-scale">Render scale</label>
           <select class="field-select" id="t-p2i-scale">
@@ -148,34 +181,56 @@ export function renderPdfTool(toolId, container, toast) {
         </div>
         <button type="button" class="btn btn--primary" id="t-p2i-run">Render Pages</button>
         <div id="t-p2i-out" class="carousel-strip"></div>
+        <div id="t-p2i-saved"></div>
       </div>
     `;
+    const fileInput = wireFileDrop(container, 't-p2i-file');
     container.querySelector('#t-p2i-run').addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
-      const file = container.querySelector('#t-p2i-file').files?.[0];
+      const file = fileInput.files?.[0];
       if (!file) return toast('Select a PDF first.', 'error');
+      const savedSlot = container.querySelector('#t-p2i-saved');
+      const outGrid = container.querySelector('#t-p2i-out');
       btn.disabled = true;
+      savedSlot.innerHTML = '';
+      outGrid.innerHTML = '';
+      let nativeErr = '';
       try {
         const scale = Number(container.querySelector('#t-p2i-scale').value) || 2;
         const bytes = new Uint8Array(await file.arrayBuffer());
         const nativeMedia = getVexzhaMedia();
         if (nativeMedia?.renderPdfPages) {
           try {
-            const res = await nativeMedia.renderPdfPages({ base64: bytesToBase64(bytes), scale });
+            const payload = file.path
+              ? { path: file.path, scale }
+              : { base64: bytesToBase64(bytes), scale };
+            const res = await nativeMedia.renderPdfPages(payload);
             if (res?.pages?.length) {
-              container.querySelector('#t-p2i-out').innerHTML = res.pages.map((p, i) => `
+              outGrid.innerHTML = res.pages.map((p, i) => `
                 <div class="carousel-thumb"><img src="data:image/png;base64,${p}" alt="Page ${i + 1}" decoding="async"></div>
               `).join('');
-              toast(`Rendered ${res.pages.length} pages natively.`);
+              renderSavedBanner(savedSlot, {
+                filename: `${res.count || res.pages.length} rendered PNG pages`,
+                displayPath: res.displayPath || 'Pictures/Vexzha/',
+                uri: res.uri || '',
+                mime: 'image/png'
+              });
+              toast(`Rendered ${res.count || res.pages.length} pages natively.`);
               return;
             }
-          } catch {}
+          } catch (e) {
+            nativeErr = e?.message || '';
+          }
         }
         const frames = extractJpegFramesFromPdfBytes(bytes);
-        if (!frames.length) return toast('Open on Android/iOS app to render vector PDF pages natively.', 'error');
-        for (let idx = 0; idx < frames.length; idx++) {
-          await saveBytesToDevice(frames[idx], `page_${idx + 1}.jpg`, 'image/jpeg');
+        if (!frames.length) {
+          return toast(nativeErr || 'Vector PDF page rendering requires native Android APK.', 'error');
         }
+        let lastSaved = null;
+        for (let idx = 0; idx < frames.length; idx++) {
+          lastSaved = await saveBytesToDevice(frames[idx], `page_${idx + 1}.jpg`, 'image/jpeg', settings.storageFolder, { saveToPhotos: true, notify: idx === frames.length - 1 });
+        }
+        if (lastSaved) renderSavedBanner(savedSlot, lastSaved, `${frames.length} pages`);
         toast(`Saved ${frames.length} extracted pages.`);
       } catch (err) {
         toast(err?.message || 'PDF render failed.', 'error');

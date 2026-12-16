@@ -1,12 +1,16 @@
 package com.vexzha.app;
 
+import android.Manifest;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -39,7 +43,17 @@ public class MainActivity extends BridgeActivity {
         attachWindowInsetsListener();
 
         VexzhaNotifications.ensureChannel(this);
+        requestNotificationPermissionIfNeeded();
         captureDeepLink(getIntent());
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4409);
+            }
+        }
     }
 
     private void configureWebView() {
@@ -95,6 +109,18 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         captureDeepLink(intent);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && getBridge() != null && getBridge().getWebView() != null) {
+            injectSafeAreaInsets();
+            final WebView wv = getBridge().getWebView();
+            wv.postDelayed(() -> wv.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('vexzhaWindowFocus'));", null
+            ), 120);
+        }
     }
 
     @Override

@@ -384,7 +384,7 @@ final class VexzhaSnifferViewController: UIViewController, WKNavigationDelegate,
         (function(){
             function emit(u){
                 if(!u||typeof u!=='string')return;
-                if(/\\.(mp4|m3u8|mpd|m4a|webm)(\\?|$)/i.test(u)){
+                if(/\\.(mp4|m3u8|mpd|m4a|webm|mp3|mov)(\\?|$)|mime_type=video|\\/video\\/tos\\/|videoplayback|video\\.twimg\\.com|bilivideo\\./i.test(u)){
                     window.webkit.messageHandlers.vexzhaSniffer.postMessage(u);
                 }
             }

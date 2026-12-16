@@ -8,7 +8,7 @@ import { formatFilename, sanitizeSegment, formatBytes } from '../public/js/utils
 import { buildPdfFromJpegs, parseJpegDimensions } from '../public/js/utils/pdfWriter.js';
 import { setPinCode, verifyPinCode, clearPinCode, hasPinConfigured } from '../public/js/utils/pinLock.js';
 import { patchMediaDuration } from '../public/js/utils/mp4Patcher.js';
-import { fetchImageDataUrl, fetchMediaBytes, bytesToBase64, dataUrlToBytes } from '../public/js/bridge/nativeBridge.js';
+import { fetchImageDataUrl, fetchMediaBytes, bytesToBase64, dataUrlToBytes, extractFirstUrlFromText } from '../public/js/bridge/nativeBridge.js';
 import { inspectJpegMetadataMarkers } from '../public/js/modules/tools/mediaTools.js';
 import { parseM3u8Manifest, isTrackerBlocked } from '../public/js/modules/tools/networkTools.js';
 import { TOOL_REGISTRY } from '../public/js/modules/tools/registry.js';
@@ -175,14 +175,35 @@ test('Universal APK config, version parity, Capacitor sync parity, and native br
   const mainAct = readFileSync(join(ROOT_DIR, 'android/app/src/main/java/com/vexzha/app/MainActivity.java'), 'utf8');
   assert.match(mainAct, /MIXED_CONTENT_COMPATIBILITY_MODE/);
   assert.match(mainAct, /--safe-bottom/);
+  assert.match(mainAct, /POST_NOTIFICATIONS/);
+  assert.match(mainAct, /vexzhaWindowFocus/);
 
   const nativeJava = readFileSync(join(ROOT_DIR, 'android/app/src/main/java/com/vexzha/app/VexzhaNativePlugin.java'), 'utf8');
   assert.match(nativeJava, /public void fetchImageDataUrl\(/);
   assert.match(nativeJava, /public void httpMultipartUpload\(/);
+  assert.match(nativeJava, /public void readClipboard\(/);
+  assert.match(nativeJava, /public void writeClipboard\(/);
+  assert.match(nativeJava, /public void openFile\(/);
+  assert.match(nativeJava, /public void shareFile\(/);
+  assert.match(nativeJava, /displayPath/);
+
+  const notifJava = readFileSync(join(ROOT_DIR, 'android/app/src/main/java/com/vexzha/app/VexzhaNotifications.java'), 'utf8');
+  assert.match(notifJava, /showComplete\(/);
+  assert.match(notifJava, /showFailed\(/);
 
   const iosSwift = readFileSync(join(ROOT_DIR, 'ios/App/App/AppDelegate.swift'), 'utf8');
   assert.match(iosSwift, /fetchImageDataUrl/);
   assert.match(iosSwift, /httpMultipartUpload/);
+
+  // Extract clean URL from noisy share captions
+  assert.equal(
+    extractFirstUrlFromText('Cek video lucu ini! https://vt.tiktok.com/ZSYabc123/ #fyp'),
+    'https://vt.tiktok.com/ZSYabc123/'
+  );
+  assert.equal(
+    extractFirstUrlFromText('Look at https://youtube.com/post/Ugkx123.'),
+    'https://youtube.com/post/Ugkx123'
+  );
 
   // Verify public/ is in sync with android and ios assets whenever Capacitor sync directories exist
   function walk(dir, base = dir, acc = []) {
