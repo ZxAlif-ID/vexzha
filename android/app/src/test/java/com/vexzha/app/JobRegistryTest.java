@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
 import org.junit.Rule;
@@ -26,7 +27,7 @@ public class JobRegistryTest {
         reg1.markCompleted("t2", "content://media/2", "Music/Vexzha/song.m4a", "song.m4a", "audio/mp4", 999);
 
         assertTrue(store.exists());
-        assertTrue(Files.readString(store.toPath()).contains("clip.mp4"));
+        assertTrue(new String(Files.readAllBytes(store.toPath()), StandardCharsets.UTF_8).contains("clip.mp4"));
 
         // Simulate app restart
         JobRegistry reg2 = new JobRegistry(store);
