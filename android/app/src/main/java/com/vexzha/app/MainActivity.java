@@ -6,21 +6,28 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
 import android.webkit.CookieManager;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsAnimationCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebViewClient;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
@@ -28,14 +35,20 @@ public class MainActivity extends BridgeActivity {
     public static volatile int safeBottomDp = 0;
     public static volatile int safeLeftDp = 0;
     public static volatile int safeRightDp = 0;
+    public static volatile int kbHeightDp = 0;
+    public static volatile boolean kbOpen = false;
 
     private String pendingDeepUrl = "";
+    private long lastKbPushMs = 0L;
+    private int lastPushedKbDp = -1;
+    private boolean lastPushedKbOpen = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         installCrashCatcher();
         registerPlugin(VexzhaNativePlugin.class);
         registerPlugin(VexzhaMediaPlugin.class);
+        registerPlugin(VexzhaEnginePlugin.class);
         super.onCreate(savedInstanceState);
 
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
@@ -71,35 +84,90 @@ public class MainActivity extends BridgeActivity {
             cm.setAcceptCookie(true);
             cm.setAcceptThirdPartyCookies(webView, true);
         } catch (Exception ignored) {}
+
+        webView.setWebViewClient(new BridgeWebViewClient(getBridge()) {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (VxImageProxy.isProxyRequest(request)) {
+                    return VxImageProxy.intercept(MainActivity.this, request);
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
+        });
     }
 
     private void attachWindowInsetsListener() {
-        android.view.View decor = getWindow().getDecorView();
+        View decor = getWindow().getDecorView();
         ViewCompat.setOnApplyWindowInsetsListener(decor, (v, windowInsets) -> {
-            Insets sys = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
-            );
-            float density = getResources().getDisplayMetrics().density;
-            if (density <= 0f) density = 1f;
-            safeTopDp = Math.round(sys.top / density);
-            safeBottomDp = Math.round(sys.bottom / density);
-            safeLeftDp = Math.round(sys.left / density);
-            safeRightDp = Math.round(sys.right / density);
-            injectSafeAreaInsets();
+            updateInsetsState(windowInsets, false);
             return ViewCompat.onApplyWindowInsets(v, windowInsets);
         });
+        ViewCompat.setWindowInsetsAnimationCallback(
+            decor,
+            new WindowInsetsAnimationCompat.Callback(WindowInsetsAnimationCompat.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                @NonNull
+                @Override
+                public WindowInsetsCompat onProgress(@NonNull WindowInsetsCompat insets, @NonNull List<WindowInsetsAnimationCompat> runningAnimations) {
+                    updateInsetsState(insets, false);
+                    return insets;
+                }
+
+                @Override
+                public void onEnd(@NonNull WindowInsetsAnimationCompat animation) {
+                    WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(decor);
+                    if (rootInsets != null) {
+                        updateInsetsState(rootInsets, true);
+                    }
+                }
+            }
+        );
         ViewCompat.requestApplyInsets(decor);
+    }
+
+    private void updateInsetsState(WindowInsetsCompat windowInsets, boolean forcePush) {
+        Insets sys = windowInsets.getInsets(
+            WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+        );
+        Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+        float density = getResources().getDisplayMetrics().density;
+        if (density <= 0f) density = 1f;
+
+        safeTopDp = Math.round(sys.top / density);
+        safeBottomDp = Math.round(sys.bottom / density);
+        safeLeftDp = Math.round(sys.left / density);
+        safeRightDp = Math.round(sys.right / density);
+
+        int rawImePx = Math.max(0, ime.bottom - sys.bottom);
+        int nextKbDp = Math.round(rawImePx / density);
+        boolean nextKbOpen = windowInsets.isVisible(WindowInsetsCompat.Type.ime()) && nextKbDp > 48;
+        if (!nextKbOpen) nextKbDp = 0;
+
+        kbHeightDp = nextKbDp;
+        kbOpen = nextKbOpen;
+
+        long now = android.os.SystemClock.uptimeMillis();
+        boolean stateFlipped = (nextKbOpen != lastPushedKbOpen);
+        boolean deltaBig = Math.abs(nextKbDp - lastPushedKbDp) >= 4;
+        if (forcePush || stateFlipped || (deltaBig && (now - lastKbPushMs >= 50L)) || (nextKbDp == 0 && lastPushedKbDp != 0)) {
+            lastKbPushMs = now;
+            lastPushedKbDp = nextKbDp;
+            lastPushedKbOpen = nextKbOpen;
+            injectSafeAreaInsets();
+        }
     }
 
     private void injectSafeAreaInsets() {
         if (getBridge() == null || getBridge().getWebView() == null) return;
         final WebView wv = getBridge().getWebView();
-        final String js = "(function(){var s=document.documentElement&&document.documentElement.style;"
-            + "if(!s)return;"
+        final String js = "(function(){var r=document.documentElement;if(!r||!r.style)return;var s=r.style;"
+            + "s.setProperty('--vx-safe-top','" + safeTopDp + "px');"
+            + "s.setProperty('--vx-safe-bottom','" + safeBottomDp + "px');"
             + "s.setProperty('--safe-top','" + safeTopDp + "px');"
             + "s.setProperty('--safe-bottom','" + safeBottomDp + "px');"
             + "s.setProperty('--safe-left','" + safeLeftDp + "px');"
             + "s.setProperty('--safe-right','" + safeRightDp + "px');"
+            + "s.setProperty('--kb-h','" + kbHeightDp + "px');"
+            + "r.classList.toggle('kb-open'," + (kbOpen ? "true" : "false") + ");"
             + "})();";
         wv.post(() -> wv.evaluateJavascript(js, null));
     }

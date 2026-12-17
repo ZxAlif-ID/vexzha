@@ -1,4 +1,4 @@
-import { buildErrorResult, buildMediaResult, decodeHtmlEntities, extractBalancedJson } from '../core/normalize.js';
+import { buildErrorResult, buildMediaResult, buildProfileFeedResult, decodeHtmlEntities, extractBalancedJson } from '../core/normalize.js';
 import { fetchJson, fetchText, isWafChallenge, resolveRedirects } from '../core/httpClient.js';
 
 function randomPublicIp() {
@@ -25,7 +25,15 @@ export function isTikTokProfileUrl(url) {
   return !/\/(?:video|photo|live)\//i.test(s.split('?')[0]);
 }
 
-function buildProfileResult({
+function normalizeTikwmUrl(u) {
+  const s = String(u || '').trim();
+  if (!s) return '';
+  if (s.startsWith('//')) return `https:${s}`;
+  if (s.startsWith('/')) return `https://www.tikwm.com${s}`;
+  return s;
+}
+
+function buildTikTokProfileFeed({
   engine,
   sourceUrl,
   userId = '',
@@ -39,7 +47,15 @@ function buildProfileResult({
   isPrivate = false,
   verified = false,
   bioLink = '',
-  stats = {}
+  stats = {},
+  items = [],
+  page = 1,
+  pageSize = 8,
+  hasMore = false,
+  nextCursor = null,
+  needsCookies = false,
+  engineFallback = null,
+  warnings = []
 }) {
   const nick = displayName || username || 'TikTok Creator';
   const uid = String(username || '').replace(/^@+/, '');
@@ -48,20 +64,31 @@ function buildProfileResult({
   const followers = Number(stats.followers ?? stats.followerCount ?? 0) || 0;
   const following = Number(stats.following ?? stats.followingCount ?? 0) || 0;
   const likes = Number(stats.likes ?? stats.heartCount ?? 0) || 0;
-  const videos = Number(stats.videos ?? stats.videoCount ?? 0) || 0;
+  const videos = Number(stats.videos ?? stats.videoCount ?? stats.posts ?? items.length) || 0;
 
-  return buildMediaResult({
+  return buildProfileFeedResult({
     engine,
     platform: 'TikTok',
     platformKey: 'tiktok',
-    contentType: 'profile',
+    url: profileUrl,
+    sourceUrl: profileUrl,
     title: handle ? `${nick} (${handle})` : nick,
     author: nick,
-    authorHandle: handle,
-    caption: bio,
-    publishedAt: createdAt,
-    thumbnail: avatarUrl,
-    stats: { followers, following, likes, videos },
+    handle,
+    avatar: avatarUrl,
+    bio,
+    stats: { followers, following, likes, posts: videos, videos },
+    page,
+    pageSize,
+    hasMore,
+    nextCursor,
+    items,
+    needsCookies,
+    engineFallback,
+    warnings,
+    formats: avatarUrl
+      ? [{ id: 'tt_avatar', label: 'Profile Avatar (HD)', ext: 'jpg', quality: 'HD 1080p', url: avatarUrl, hasVideo: false, hasAudio: false }]
+      : [],
     profile: {
       userId: String(userId || ''),
       username: uid,
@@ -75,37 +102,114 @@ function buildProfileResult({
       isPrivate: Boolean(isPrivate),
       verified: Boolean(verified),
       bioLink: bioLink ? String(bioLink) : ''
-    },
-    items: avatarUrl ? [{ index: 0, type: 'image', url: avatarUrl, thumbnail: avatarUrl, ext: 'jpg', title: `${nick} Avatar` }] : [],
-    formats: avatarUrl ? [{ id: 'tt_avatar', label: 'Profile Avatar (HD)', ext: 'jpg', quality: 'HD 1080p', url: avatarUrl, hasVideo: false, hasAudio: false }] : [],
-    sourceUrl: profileUrl
+    }
   });
 }
 
-export function parseTikTokHtml(html, sourceUrl) {
+function mapSsrItemToFeedItem(v, handle) {
+  const id = String(v.id || v.video_id || v.aweme_id || '');
+  const uid = String(v.author?.uniqueId || v.author || handle || '').replace(/^@+/, '');
+  const itemUrl = id && uid ? `https://www.tiktok.com/@${uid}/video/${id}` : '';
+  const isCarousel = Array.isArray(v.imagePost?.images) && v.imagePost.images.length > 0;
+  const thumb = v.video?.cover || v.video?.originCover || v.imagePost?.images?.[0]?.imageURL?.urlList?.[0] || '';
+  const dlUrl = v.video?.playAddr || v.video?.downloadAddr || '';
+  return {
+    id: id || String(Math.random()).slice(2, 10),
+    url: itemUrl,
+    title: v.desc || 'TikTok Post',
+    thumbnail: thumb,
+    duration: Number(v.video?.duration) || 0,
+    mediaType: isCarousel ? 'carousel' : 'video',
+    downloadUrl: dlUrl,
+    stats: {
+      views: Number(v.stats?.playCount ?? 0) || 0,
+      likes: Number(v.stats?.diggCount ?? 0) || 0,
+      comments: Number(v.stats?.commentCount ?? 0) || 0,
+      shares: Number(v.stats?.shareCount ?? 0) || 0
+    }
+  };
+}
+
+export function parseTikTokHtml(html, sourceUrl, opts = {}) {
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const offset = opts.cursor ? Math.max(0, Number(opts.cursor) || 0) : (page - 1) * pageSize;
+
   const rehydration = extractBalancedJson(html, /<script[^>]+id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>/);
   const scope = rehydration?.__DEFAULT_SCOPE__;
   const item = scope?.['webapp.video-detail']?.itemInfo?.itemStruct;
+
   if (!item) {
+    // 1) Check __UNIVERSAL_DATA_FOR_REHYDRATION__ user-detail
     const userInfo = scope?.['webapp.user-detail']?.userInfo;
-    const u = userInfo?.user;
-    if (!u) return null;
-    const stats = userInfo.stats || {};
-    return buildProfileResult({
-      engine: 'tiktok_profile_ssr',
-      sourceUrl,
-      userId: u.id || '',
-      username: u.uniqueId || '',
-      displayName: u.nickname || u.uniqueId || '',
-      bio: u.signature || '',
-      avatarUrl: u.avatarLarger || u.avatarMedium || u.avatarThumb || '',
-      region: u.region || '',
-      language: u.language || '',
-      isPrivate: Boolean(u.privateAccount),
-      verified: Boolean(u.verified),
-      bioLink: u.bioLink?.link || '',
-      stats
-    });
+    if (userInfo?.user) {
+      const u = userInfo.user;
+      const stats = userInfo.stats || {};
+      const rawList = Array.isArray(scope?.['webapp.user-detail']?.itemList)
+        ? scope['webapp.user-detail'].itemList
+        : Object.values(rehydration?.ItemModule || {});
+      const mapped = rawList.map((entry) => mapSsrItemToFeedItem(entry, u.uniqueId));
+      const sliced = mapped.slice(offset, offset + pageSize);
+      const hasMore = offset + pageSize < mapped.length;
+      return buildTikTokProfileFeed({
+        engine: 'tiktok_profile_ssr',
+        sourceUrl,
+        userId: u.id || '',
+        username: u.uniqueId || '',
+        displayName: u.nickname || u.uniqueId || '',
+        bio: u.signature || '',
+        avatarUrl: u.avatarLarger || u.avatarMedium || u.avatarThumb || '',
+        region: u.region || '',
+        language: u.language || '',
+        isPrivate: Boolean(u.privateAccount),
+        verified: Boolean(u.verified),
+        bioLink: u.bioLink?.link || '',
+        stats,
+        items: sliced,
+        page,
+        pageSize,
+        hasMore,
+        nextCursor: hasMore ? String(offset + pageSize) : null
+      });
+    }
+
+    // 2) Check SIGI_STATE (UserModule + ItemModule)
+    const sigi =
+      extractBalancedJson(html, /<script[^>]+id="SIGI_STATE"[^>]*>/) ||
+      extractBalancedJson(html, /window\[['"]SIGI_STATE['"]\]\s*=\s*/);
+    if (sigi?.UserModule?.users) {
+      const users = sigi.UserModule.users;
+      const handleHint = extractTikTokHandle(sourceUrl);
+      const u = users[handleHint] || Object.values(users)[0];
+      if (u) {
+        const uid = u.uniqueId || handleHint;
+        const stats = sigi.UserModule?.stats?.[uid] || Object.values(sigi.UserModule?.stats || {})[0] || {};
+        const allItems = Object.values(sigi.ItemModule || {}).map((entry) => mapSsrItemToFeedItem(entry, uid));
+        const sliced = allItems.slice(offset, offset + pageSize);
+        const hasMore = offset + pageSize < allItems.length;
+        return buildTikTokProfileFeed({
+          engine: 'tiktok_sigi_state',
+          sourceUrl,
+          userId: u.id || '',
+          username: uid,
+          displayName: u.nickname || uid,
+          bio: u.signature || '',
+          avatarUrl: u.avatarLarger || u.avatarMedium || u.avatarThumb || '',
+          region: u.region || '',
+          isPrivate: Boolean(u.privateAccount),
+          verified: Boolean(u.verified),
+          bioLink: u.bioLink?.link || '',
+          stats,
+          items: sliced,
+          page,
+          pageSize,
+          hasMore,
+          nextCursor: hasMore ? String(offset + pageSize) : null
+        });
+      }
+    }
+
+    return null;
   }
 
   const author = item.author?.nickname || item.author?.uniqueId || 'TikTok Creator';
@@ -269,7 +373,7 @@ export function parseTikTokIoHtml(html, sourceUrl) {
   });
 }
 
-export async function lookupTikTokProfile(input, ctx = {}) {
+export async function fetchTikTokProfilePage(input, opts = {}, ctx = {}) {
   const handle = extractTikTokHandle(input);
   const profileUrl = handle ? `https://www.tiktok.com/@${handle}` : String(input || '').trim();
   if (!handle && !/^https?:\/\//i.test(profileUrl)) {
@@ -279,12 +383,144 @@ export async function lookupTikTokProfile(input, ctx = {}) {
     });
   }
 
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const cursor = opts.cursor ?? 0;
+
   const doJson = ctx.fetchJson || ((u, o = {}) => fetchJson(u, { transport: ctx.transport, ...o }));
   const doText = ctx.fetchText || ((u, o = {}) => fetchText(u, { transport: ctx.transport, ...o }));
 
+  // Strategy A: POST tikwm.com/api/user/posts + GET tikwm.com/api/user/info
+  const tikwmHeaders = {
+    Accept: 'application/json, text/plain, */*',
+    Origin: 'https://www.tikwm.com',
+    Referer: 'https://www.tikwm.com/'
+  };
+  const [postsRes, infoRes] = await Promise.all([
+    doJson('https://www.tikwm.com/api/user/posts', {
+      method: 'POST',
+      timeoutMs: 14000,
+      headers: {
+        ...tikwmHeaders,
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
+      },
+      body: `unique_id=${encodeURIComponent(handle || profileUrl)}&count=${pageSize}&cursor=${encodeURIComponent(String(cursor || 0))}&hd=1`
+    }),
+    doJson(`https://www.tikwm.com/api/user/info?unique_id=${encodeURIComponent(handle || profileUrl)}`, {
+      timeoutMs: 12000,
+      headers: tikwmHeaders
+    })
+  ]);
+
+  const postsData = postsRes.ok && postsRes.data?.code === 0 ? postsRes.data.data : null;
+  const infoData = infoRes.ok && infoRes.data?.code === 0 ? infoRes.data.data : null;
+  const rawVideos = Array.isArray(postsData?.videos) ? postsData.videos : [];
+
+  if (postsData || infoData?.user) {
+    const u = infoData?.user || rawVideos[0]?.author || {};
+    const st = infoData?.stats || {};
+    const uid = u.uniqueId || u.unique_id || handle;
+    const items = rawVideos.slice(0, pageSize).map((v, idx) => {
+      const vidId = String(v.video_id || v.aweme_id || idx);
+      const isCarousel = Array.isArray(v.images) && v.images.length > 0;
+      return {
+        id: vidId,
+        url: v.video_id ? `https://www.tiktok.com/@${uid}/video/${v.video_id}` : profileUrl,
+        title: v.title || 'TikTok Post',
+        thumbnail: normalizeTikwmUrl(v.cover || v.origin_cover || v.images?.[0] || ''),
+        duration: Number(v.duration) || 0,
+        mediaType: isCarousel ? 'carousel' : 'video',
+        downloadUrl: normalizeTikwmUrl(v.hdplay || v.play || v.images?.[0] || ''),
+        stats: {
+          views: Number(v.play_count) || 0,
+          likes: Number(v.digg_count) || 0,
+          comments: Number(v.comment_count) || 0,
+          shares: Number(v.share_count) || 0
+        }
+      };
+    });
+    const hasMore = Boolean(postsData?.hasMore);
+    const nextCursor = hasMore && postsData?.cursor != null ? String(postsData.cursor) : null;
+    return buildTikTokProfileFeed({
+      engine: 'tiktok_tikwm_feed',
+      sourceUrl: profileUrl,
+      userId: u.id || '',
+      username: uid,
+      displayName: u.nickname || uid,
+      bio: u.signature || '',
+      avatarUrl: normalizeTikwmUrl(u.avatarLarger || u.avatarMedium || u.avatarThumb || u.avatar || ''),
+      region: u.region || '',
+      isPrivate: Boolean(u.privateAccount),
+      verified: Boolean(u.verified),
+      bioLink: u.bioLink?.link || '',
+      stats: {
+        followers: st.followerCount ?? st.followers ?? 0,
+        following: st.followingCount ?? st.following ?? 0,
+        likes: st.heartCount ?? st.heart ?? st.likes ?? 0,
+        videos: st.videoCount ?? st.videos ?? items.length
+      },
+      items,
+      page,
+      pageSize,
+      hasMore,
+      nextCursor
+    });
+  }
+
+  // Strategy B: Direct TikTok profile HTML (__UNIVERSAL_DATA_FOR_REHYDRATION__ / SIGI_STATE)
+  const cookieHeader = ctx.cookieHeader || ctx.cookies || '';
+  const htmlRes = await doText(profileUrl, {
+    headers: cookieHeader ? { Cookie: cookieHeader } : {}
+  });
+  let parsed = parseTikTokHtml(htmlRes.body, profileUrl, { page, pageSize, cursor });
+
+  // Strategy C1: Cloak-Waguri WAF bypass on TikTok HTML
+  if (!parsed && (isWafChallenge(htmlRes.status, htmlRes.headers, htmlRes.body) || !htmlRes.ok) && ctx.waguri) {
+    const w = await ctx.waguri.solveAndFetch(profileUrl, { mode: 'auto', fallbackType: 'cloudflare', captureContent: true });
+    if (w.ok && w.html) parsed = parseTikTokHtml(w.html, profileUrl, { page, pageSize, cursor });
+  }
+  if (parsed && Array.isArray(parsed.items) && parsed.items.length > 0) return parsed;
+
+  // Strategy C2: Native Android yt-dlp engine if present (also rescues SSR profile-only pages with 0 inline items)
+  if (ctx.nativeEngine && typeof ctx.nativeEngine.extractWithYtDlp === 'function') {
+    try {
+      const startIdx = (page - 1) * pageSize + 1;
+      const endIdx = startIdx + pageSize - 1;
+      const ytRes = await ctx.nativeEngine.extractWithYtDlp({
+        url: profileUrl,
+        cookieHeader,
+        playlistItems: `${startIdx}:${endIdx}`
+      });
+      if (ytRes?.ok && ytRes.data && typeof ctx.normalizeYtDlp === 'function') {
+        const norm = ctx.normalizeYtDlp(ytRes.data, profileUrl, { asProfileFeed: true, page, pageSize, platformKey: 'tiktok' });
+        if (norm?.ok) {
+          if (parsed) {
+            return {
+              ...parsed,
+              engine: 'tiktok_ssr_ytdlp',
+              items: norm.items || [],
+              hasMore: Boolean(norm.hasMore),
+              nextCursor: norm.nextCursor || null
+            };
+          }
+          return norm;
+        }
+      }
+    } catch {}
+  }
+
+  if (parsed) {
+    const hasHiddenPosts = Number(parsed.stats?.posts || parsed.stats?.videos || 0) > 0;
+    return {
+      ...parsed,
+      needsCookies: Boolean(parsed.needsCookies || hasHiddenPosts),
+      engineFallback: parsed.engineFallback || (hasHiddenPosts ? 'yt-dlp' : null)
+    };
+  }
+
+  // Legacy fallback: tikuserfinder (profile metadata when tikwm & SSR fail)
   const queryInput = handle || profileUrl;
   const endpoint = `https://tikuserfinder.com/api/finder/resolve?input=${encodeURIComponent(queryInput)}&kind=auto`;
-
   for (let attempt = 0; attempt < 3; attempt++) {
     const cip = randomPublicIp();
     const res = await doJson(endpoint, {
@@ -309,7 +545,7 @@ export async function lookupTikTokProfile(input, ctx = {}) {
 
     if (d?.status === 'ok' && d?.profile) {
       const p = d.profile;
-      return buildProfileResult({
+      return buildTikTokProfileFeed({
         engine: 'tiktok_profile_api',
         sourceUrl: p.profileUrl || profileUrl,
         userId: p.userId || '',
@@ -323,7 +559,13 @@ export async function lookupTikTokProfile(input, ctx = {}) {
         isPrivate: Boolean(p.isPrivate),
         verified: Boolean(p.flags?.verified),
         bioLink: p.bioLink || '',
-        stats: p.counts || p.stats || {}
+        stats: p.counts || p.stats || {},
+        items: [],
+        page,
+        pageSize,
+        hasMore: false,
+        nextCursor: null,
+        warnings: ['Profile metadata loaded; sign in via Cookie Profile or Native Engine for full post grid if rate-limited.']
       });
     }
 
@@ -335,29 +577,16 @@ export async function lookupTikTokProfile(input, ctx = {}) {
     }
   }
 
-  // Fallback: TikTok SSR HTML (works with cookies or local mock)
-  const htmlRes = await doText(profileUrl, {
-    headers: ctx.cookies ? { Cookie: ctx.cookies } : {}
-  });
-  let parsed = parseTikTokHtml(htmlRes.body, profileUrl);
-  if (!parsed && (isWafChallenge(htmlRes.status, htmlRes.headers, htmlRes.body) || !htmlRes.ok) && ctx.waguri) {
-    const w = await ctx.waguri.solveAndFetch(profileUrl, { mode: 'auto', fallbackType: 'cloudflare', captureContent: true });
-    if (w.ok && w.html) parsed = parseTikTokHtml(w.html, profileUrl);
-  }
-  if (parsed) return parsed;
-
-  return buildErrorResult(profileUrl, 'TikTok profile lookup temporarily rate-limited or private. Try again in a few seconds.', {
+  return buildErrorResult(profileUrl, 'TikTok profile lookup temporarily blocked or private. Sign in via Cookie Profile or use Native Engine.', {
     platform: 'TikTok',
-    platformKey: 'tiktok'
+    platformKey: 'tiktok',
+    needsCookies: true,
+    engineFallback: 'yt-dlp'
   });
 }
 
-function normalizeTikwmUrl(u) {
-  const s = String(u || '').trim();
-  if (!s) return '';
-  if (s.startsWith('//')) return `https:${s}`;
-  if (s.startsWith('/')) return `https://www.tikwm.com${s}`;
-  return s;
+export async function lookupTikTokProfile(input, ctx = {}) {
+  return fetchTikTokProfilePage(input, { page: 1, pageSize: 8 }, ctx);
 }
 
 export async function extractTikTok(url, ctx = {}) {
@@ -373,9 +602,8 @@ export async function extractTikTok(url, ctx = {}) {
     return buildErrorResult(target, 'This link points to a TikTok Shop page, not media.', { platform: 'TikTok', platformKey: 'tiktok' });
   }
 
-  // Direct profile URLs go cleanly to lookupTikTokProfile
   if (isTikTokProfileUrl(target)) {
-    return lookupTikTokProfile(target, ctx);
+    return fetchTikTokProfilePage(target, { page: 1, pageSize: 8 }, ctx);
   }
 
   const cleanTarget = target.split('?')[0];
@@ -469,7 +697,8 @@ export async function extractTikTok(url, ctx = {}) {
   }
 
   // 3. Tertiary SSR HTML (+ optional Cloak-Waguri WAF solve)
-  const res = await doText(target, { headers: ctx.cookies ? { Cookie: ctx.cookies } : {} });
+  const cookieHeader = ctx.cookieHeader || ctx.cookies || '';
+  const res = await doText(target, { headers: cookieHeader ? { Cookie: cookieHeader } : {} });
   let parsed = parseTikTokHtml(res.body, target);
   if (!parsed && (isWafChallenge(res.status, res.headers, res.body) || !res.ok) && ctx.waguri) {
     const w = await ctx.waguri.solveAndFetch(target, { mode: 'auto', fallbackType: 'cloudflare', captureContent: true });
@@ -477,8 +706,10 @@ export async function extractTikTok(url, ctx = {}) {
   }
   if (parsed) return parsed;
 
-  return buildErrorResult(target, 'TikTok extraction blocked or post unavailable. Try Live WebView Sniffer.', {
+  return buildErrorResult(target, 'TikTok extraction blocked or post unavailable. Try Cookie Profile or Native Engine.', {
     platform: 'TikTok',
-    platformKey: 'tiktok'
+    platformKey: 'tiktok',
+    needsCookies: true,
+    engineFallback: 'yt-dlp'
   });
 }

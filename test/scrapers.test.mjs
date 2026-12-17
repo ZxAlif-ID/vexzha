@@ -354,7 +354,7 @@ test('YouTube Community normalizes lh3/yt3 googleusercontent =s0 and TikTok pars
     transport: mockTransport([['tiktok.com/@creator_id', { body: ttProfileHtml }]])
   });
   assert.equal(tt.ok, true);
-  assert.equal(tt.contentType, 'profile');
+  assert.equal(tt.contentType, 'profile_feed');
   assert.equal(tt.stats.followers, 5000);
   assert.ok(tt.caption.includes('Art & motion'));
 });
@@ -460,7 +460,7 @@ test('TikTok: lookupTikTokProfile retries 429, extract routes @profile URLs, and
   });
   assert.equal(finderCalls, 2);
   assert.equal(profRes.ok, true);
-  assert.equal(profRes.contentType, 'profile');
+  assert.equal(profRes.contentType, 'profile_feed');
   assert.equal(profRes.profile.displayName, 'Filla');
   assert.equal(profRes.profile.verified, true);
   assert.equal(profRes.stats.followers, 12500);
@@ -475,7 +475,7 @@ test('TikTok: lookupTikTokProfile retries 429, extract routes @profile URLs, and
     ])
   });
   assert.equal(routedProf.ok, true);
-  assert.equal(routedProf.contentType, 'profile');
+  assert.equal(routedProf.contentType, 'profile_feed');
 
   // Video cascade: tikwm fails -> tiktokio HTML parses cleanly
   const tiktokioHtml = `

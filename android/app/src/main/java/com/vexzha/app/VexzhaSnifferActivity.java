@@ -22,7 +22,6 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -30,6 +29,7 @@ import androidx.core.view.WindowInsetsCompat;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 public class VexzhaSnifferActivity extends AppCompatActivity {
@@ -55,14 +55,20 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
     private WebView webView;
     private EditText urlBar;
     private Button pickBtn;
+    private boolean autoGrab = false;
+    private volatile boolean returned = false;
+    private String initialUrl = "https://";
+    private String currentPageUrl = "https://";
 
     private final Runnable domScanTask = new Runnable() {
         @Override
         public void run() {
-            if (webView != null) {
+            if (webView != null && !returned) {
                 webView.evaluateJavascript(HOOK_JS, null);
             }
-            handler.postDelayed(this, 1800);
+            if (!returned) {
+                handler.postDelayed(this, 1800);
+            }
         }
     };
 
@@ -71,10 +77,12 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
         b.setText(text);
         b.setAllCaps(false);
         b.setTextColor(fgHex);
-        b.setPadding(28, 12, 28, 12);
+        b.setPadding(24, 10, 24, 10);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(bgHex);
-        gd.setCornerRadius(999f);
+        gd.setCornerRadius(16f);
         gd.setStroke(2, Color.parseColor("#2D2C29"));
         b.setBackground(gd);
         return b;
@@ -84,9 +92,17 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        autoGrab = getIntent() != null && getIntent().getBooleanExtra("autoGrab", false);
+        String target = getIntent() != null ? getIntent().getStringExtra("url") : "https://";
+        initialUrl = target != null && !target.trim().isEmpty() ? target.trim() : "https://";
+        if (!initialUrl.startsWith("http://") && !initialUrl.startsWith("https://")) {
+            initialUrl = "https://" + initialUrl;
+        }
+        currentPageUrl = initialUrl;
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#10100F"));
+        root.setBackgroundColor(Color.parseColor("#141412"));
 
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, windowInsets) -> {
             Insets sys = windowInsets.getInsets(
@@ -100,9 +116,9 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setPadding(20, 14, 20, 14);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setBackgroundColor(Color.parseColor("#181816"));
+        top.setBackgroundColor(Color.parseColor("#1D1C19"));
 
-        Button closeBtn = makePillButton("Close", Color.parseColor("#222220"), Color.parseColor("#F4F2EC"));
+        Button closeBtn = makePillButton("Close", Color.parseColor("#262521"), Color.parseColor("#F4F2EC"));
         closeBtn.setOnClickListener(v -> finish());
 
         urlBar = new EditText(this);
@@ -113,23 +129,28 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
         urlBar.setTextSize(13f);
         urlBar.setPadding(20, 10, 20, 10);
         GradientDrawable urlBg = new GradientDrawable();
-        urlBg.setColor(Color.parseColor("#10100F"));
+        urlBg.setColor(Color.parseColor("#141412"));
         urlBg.setCornerRadius(16f);
         urlBg.setStroke(2, Color.parseColor("#2D2C29"));
         urlBar.setBackground(urlBg);
         LinearLayout.LayoutParams urlLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         urlLp.setMargins(12, 0, 12, 0);
 
-        Button goBtn = makePillButton("Go", Color.parseColor("#222220"), Color.parseColor("#F4F2EC"));
+        Button goBtn = makePillButton("Go", Color.parseColor("#262521"), Color.parseColor("#F4F2EC"));
         goBtn.setOnClickListener(v -> {
             String raw = urlBar.getText().toString().trim();
             if (!raw.isEmpty()) {
                 if (!raw.startsWith("http://") && !raw.startsWith("https://")) raw = "https://" + raw;
+                currentPageUrl = raw;
                 webView.loadUrl(raw);
             }
         });
 
-        pickBtn = makePillButton("0 streams", Color.parseColor("#222220"), Color.parseColor("#A19D94"));
+        pickBtn = makePillButton(
+            autoGrab ? "Auto-Grabbing..." : "0 streams",
+            Color.parseColor("#262521"),
+            Color.parseColor("#A19D94")
+        );
         pickBtn.setEnabled(false);
         LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         pickLp.setMargins(10, 0, 0, 0);
@@ -145,11 +166,14 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
+        ws.setDatabaseEnabled(true);
         ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         ws.setMediaPlaybackRequiresUserGesture(false);
+        ws.setUserAgentString(VxImageProxy.MOBILE_UA);
         try {
-            CookieManager.getInstance().setAcceptCookie(true);
-            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
+            CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            cm.setAcceptThirdPartyCookies(webView, true);
         } catch (Exception ignored) {}
 
         webView.addJavascriptInterface(new SnifferJsBridge(), "VexzhaSnifferHook");
@@ -158,25 +182,28 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
-                if (url != null) urlBar.setText(url);
+                if (url != null) {
+                    currentPageUrl = url;
+                    urlBar.setText(url);
+                }
                 view.evaluateJavascript(HOOK_JS, null);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                if (url != null) urlBar.setText(url);
+                if (url != null) {
+                    currentPageUrl = url;
+                    urlBar.setText(url);
+                }
                 view.evaluateJavascript(HOOK_JS, null);
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
-                String scheme = u.getScheme() != null ? u.getScheme().toLowerCase() : "";
-                if (!"http".equals(scheme) && !"https".equals(scheme)) {
-                    return true;
-                }
-                return false;
+                String scheme = u != null && u.getScheme() != null ? u.getScheme().toLowerCase(Locale.US) : "";
+                return !"http".equals(scheme) && !"https".equals(scheme);
             }
 
             @Override
@@ -198,10 +225,8 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
         setContentView(root);
         ViewCompat.requestApplyInsets(root);
 
-        String target = getIntent() != null ? getIntent().getStringExtra("url") : "https://";
-        String initial = target != null && !target.trim().isEmpty() ? target.trim() : "https://";
-        urlBar.setText(initial);
-        webView.loadUrl(initial);
+        urlBar.setText(initialUrl);
+        webView.loadUrl(initialUrl);
         handler.postDelayed(domScanTask, 1200);
     }
 
@@ -225,8 +250,36 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
     }
 
     private void returnStreamUrl(String streamUrl) {
+        if (returned) return;
+        returned = true;
+
+        String pageUrl = currentPageUrl != null && !currentPageUrl.isEmpty() ? currentPageUrl : initialUrl;
+        String pageDomain = VexzhaCookieActivity.normalizeDomain(pageUrl);
+        String streamDomain = VexzhaCookieActivity.normalizeDomain(streamUrl);
+        String cookies = "";
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.flush();
+            cookies = VexzhaCookieActivity.mergeCookieHeaders(cookies, cm.getCookie(pageUrl));
+            cookies = VexzhaCookieActivity.mergeCookieHeaders(cookies, cm.getCookie(streamUrl));
+            if (!pageDomain.isEmpty()) {
+                cookies = VexzhaCookieActivity.mergeCookieHeaders(cookies, cm.getCookie("https://" + pageDomain));
+            }
+        } catch (Exception ignored) {}
+
+        if (!cookies.isEmpty()) {
+            if (!pageDomain.isEmpty()) VexzhaCookieActivity.persistCookiesForDomain(this, pageDomain, cookies);
+            if (!streamDomain.isEmpty() && !streamDomain.equals(pageDomain)) {
+                VexzhaCookieActivity.persistCookiesForDomain(this, streamDomain, cookies);
+            }
+        }
+
         Intent data = new Intent();
         data.putExtra("streamUrl", streamUrl);
+        data.putExtra("cookies", cookies);
+        data.putExtra("referer", pageUrl);
+        data.putExtra("userAgent", VxImageProxy.MOBILE_UA);
+        data.putExtra("domain", pageDomain);
         setResult(Activity.RESULT_OK, data);
         finish();
     }
@@ -235,7 +288,7 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
         try {
             String host = Uri.parse(url).getHost();
             if (host == null) return false;
-            String h = host.toLowerCase();
+            String h = host.toLowerCase(Locale.US);
             for (String b : BLOCKED_HOSTS) {
                 if (h.equals(b) || h.endsWith("." + b)) return true;
             }
@@ -243,9 +296,17 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
         return false;
     }
 
+    private boolean looksLikeAutoGrabPreferred(String url) {
+        if (url == null) return false;
+        String low = url.toLowerCase(Locale.US);
+        return low.contains(".m3u8") || low.contains(".mp4") || low.contains(".mpd")
+            || low.contains("videoplayback") || low.contains("/video/tos/")
+            || low.contains("video.twimg.com") || low.contains("bilivideo.");
+    }
+
     private boolean looksLikeMediaStream(String url) {
         if (url == null || url.isEmpty()) return false;
-        String low = url.toLowerCase();
+        String low = url.toLowerCase(Locale.US);
         if (low.contains(".ts?") || low.endsWith(".ts") || low.contains(".m4s") || low.endsWith(".vtt")) return false;
         return low.contains(".mp4")
             || low.contains(".m3u8")
@@ -264,16 +325,21 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
     }
 
     private void recordStream(String url) {
-        if (url == null || isBlockedAd(url)) return;
+        if (url == null || isBlockedAd(url) || returned) return;
         runOnUiThread(() -> {
+            if (returned) return;
             if (captured.add(url)) {
                 pickBtn.setText("Streams (" + captured.size() + ")");
                 pickBtn.setEnabled(true);
                 GradientDrawable gd = new GradientDrawable();
-                gd.setColor(Color.parseColor("#F4F2EC"));
-                gd.setCornerRadius(999f);
+                gd.setColor(Color.parseColor("#FAF8F3"));
+                gd.setCornerRadius(16f);
                 pickBtn.setBackground(gd);
-                pickBtn.setTextColor(Color.parseColor("#111110"));
+                pickBtn.setTextColor(Color.parseColor("#171614"));
+
+                if (autoGrab && looksLikeAutoGrabPreferred(url)) {
+                    returnStreamUrl(url);
+                }
             }
         });
     }
@@ -281,7 +347,10 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(domScanTask);
-        if (webView != null) webView.destroy();
+        if (webView != null) {
+            webView.destroy();
+            webView = null;
+        }
         super.onDestroy();
     }
 

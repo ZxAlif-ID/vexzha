@@ -1,12 +1,13 @@
-/* Vexzha Monolith — Neo-Swiss Monochrome Craft + 8 Swappable Mineral Skins */
+/* Vexzha v0.3.0 — Neo-Swiss Warm Paper / Charcoal Craft + 8 Mineral Skins */
 :root {
   color-scheme: light dark;
 
-  /* Safe-area Insets (native WindowInsets --safe-top/--safe-bottom + env fallback) */
+  /* Safe-area & IME Keyboard Insets */
   --vx-safe-top: max(var(--safe-top, 0px), env(safe-area-inset-top, 0px));
   --vx-safe-bottom: max(var(--safe-bottom, 0px), env(safe-area-inset-bottom, 0px));
   --vx-safe-left: max(var(--safe-left, 0px), env(safe-area-inset-left, 0px));
   --vx-safe-right: max(var(--safe-right, 0px), env(safe-area-inset-right, 0px));
+  --kb-h: 0px;
 
   /* 4px / 8px Spacing Spine */
   --sp-1: 4px;
@@ -21,35 +22,49 @@
   --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
 
-  /* Geometry */
-  --r-sm: 8px;
-  --r-md: 12px;
-  --r-lg: 16px;
-  --r-xl: 22px;
-  --r-pill: 9999px;
+  /* Expressive Geometry & Lily Station Live Tokens */
+  --r-xs: 6px;
+  --r-sm: 12px;
+  --r-md: 14px;
+  --r-lg: 24px;
+  --r-xl: 26px;
+  --r-card: 26px;
+  --r-inner: 6px;
+  --r-squircle: 14px;
+  --r-pill: 999px;
+  --vx-nav-scale: 1;
+  --vx-accent-intensity: 1;
 
-  /* Motion (LilyMotion-calibrated compositor curves) */
+  /* Motion */
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-fast: 140ms;
-  --dur-mid: 240ms;
+  --dur-mid: 220ms;
 
-  /* Stone Paper (Light Default) */
-  --surface-canvas: #F5F4F0;
+  /* Warm Paper (Light Default) */
+  --surface-canvas: #FAF8F3;
   --surface-tray: #FFFFFF;
-  --surface-well: #EAE8E1;
-  --surface-glass: rgba(245, 244, 240, 0.84);
-  --border-hairline: #DCD9CF;
-  --border-strong: #C5C1B4;
-  --ink-primary: #111110;
-  --ink-secondary: #5B5954;
-  --ink-muted: #7C7972;
-  --cta-bg: #111110;
-  --cta-fg: #FAF9F6;
-  --signal-dot: #E84C22;
-  --accent-primary: #111110;
-  --accent-fg: #FAF9F6;
-  --accent-soft: #EAE8E1;
-  --dot-grid: rgba(17, 17, 16, 0.045);
+  --surface-well: #EFECE4;
+  --surface-glass: rgba(250, 248, 243, 0.92);
+  --nav-glass-bg: rgba(255, 255, 255, 0.78);
+  --nav-glass-solid: rgba(255, 255, 255, 0.94);
+  --nav-rim-top: rgba(255, 255, 255, 0.72);
+  --nav-rim-bot: rgba(23, 22, 20, 0.16);
+  --nav-sheen-top: rgba(255, 255, 255, 0.44);
+  --nav-capsule-bg: rgba(23, 22, 20, 0.11);
+  --nav-capsule-rim-top: rgba(255, 255, 255, 0.82);
+  --nav-capsule-rim-bot: rgba(23, 22, 20, 0.22);
+  --nav-capsule-sheen: rgba(255, 255, 255, 0.46);
+  --nav-glass-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
+  --border-hairline: #E2DDD2;
+  --border-strong: #C9C3B6;
+  --ink-primary: #171614;
+  --ink-secondary: #5E5B55;
+  --ink-muted: #7F7B73;
+  --cta-bg: #171614;
+  --cta-fg: #FAF8F3;
+  --accent-primary: #171614;
+  --accent-fg: #FAF8F3;
+  --accent-soft: rgba(23, 22, 20, 0.08);
 
   /* Semantic Status */
   --ok-ink: #1F6E4A;
@@ -59,13 +74,13 @@
   --err-ink: #C23622;
   --err-wash: rgba(194, 54, 34, 0.12);
 
-  /* Switch Geometry */
-  --switch-off-bg: #D5D1C7;
+  /* Switch & Sheet Backdrop */
+  --switch-off-bg: #D5D0C5;
   --switch-knob: #FFFFFF;
-  --backdrop: rgba(12, 12, 11, 0.56);
+  --backdrop: rgba(18, 17, 15, 0.52);
 
   /* Mineral Swatch Indicators */
-  --swatch-monolith: #181816;
+  --swatch-monolith: #171614;
   --swatch-pure-ink: #FFFFFF;
   --swatch-matcha: #3D6B4F;
   --swatch-lily-dusk: #C9B6F2;
@@ -75,25 +90,34 @@
   --swatch-amber: #C98A1C;
 }
 
-/* Anodized Obsidian (Dark Mode via data-theme, OS preference, or <meta color-scheme>) */
-:root[data-theme="dark"],
-:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+/* Warm Charcoal Dark Mode (Driven by data-resolved-theme="dark" or explicit dark) */
+:root[data-resolved-theme="dark"],
+:root[data-theme="dark"] {
   color-scheme: dark;
-  --surface-canvas: #10100F;
-  --surface-tray: #181816;
-  --surface-well: #222220;
-  --surface-glass: rgba(24, 24, 22, 0.82);
-  --border-hairline: #2D2C29;
-  --border-strong: #403E3A;
-  --ink-primary: #F4F2EC;
-  --ink-secondary: #A19D94;
-  --ink-muted: #7C7870;
-  --cta-bg: #F4F2EC;
-  --cta-fg: #111110;
-  --accent-primary: #F4F2EC;
-  --accent-fg: #111110;
-  --accent-soft: #262522;
-  --dot-grid: rgba(244, 242, 236, 0.055);
+  --surface-canvas: #141412;
+  --surface-tray: #1D1C19;
+  --surface-well: #262521;
+  --surface-glass: rgba(29, 28, 25, 0.92);
+  --nav-glass-bg: rgba(28, 27, 24, 0.70);
+  --nav-glass-solid: rgba(28, 27, 24, 0.94);
+  --nav-rim-top: rgba(255, 255, 255, 0.34);
+  --nav-rim-bot: rgba(255, 255, 255, 0.12);
+  --nav-sheen-top: rgba(255, 255, 255, 0.14);
+  --nav-capsule-bg: rgba(242, 239, 233, 0.18);
+  --nav-capsule-rim-top: rgba(255, 255, 255, 0.42);
+  --nav-capsule-rim-bot: rgba(242, 239, 233, 0.22);
+  --nav-capsule-sheen: rgba(255, 255, 255, 0.16);
+  --nav-glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --border-hairline: #2F2E2A;
+  --border-strong: #45433D;
+  --ink-primary: #F2EFE9;
+  --ink-secondary: #A49F96;
+  --ink-muted: #7D7971;
+  --cta-bg: #F2EFE9;
+  --cta-fg: #141412;
+  --accent-primary: #F2EFE9;
+  --accent-fg: #141412;
+  --accent-soft: rgba(242, 239, 233, 0.12);
 
   --ok-ink: #4ADE80;
   --ok-wash: rgba(74, 222, 128, 0.14);
@@ -102,150 +126,183 @@
   --err-ink: #F87171;
   --err-wash: rgba(248, 113, 113, 0.14);
 
-  --switch-off-bg: #32302C;
-  --switch-knob: #F4F2EC;
+  --switch-off-bg: #35332E;
+  --switch-knob: #F2EFE9;
   --backdrop: rgba(0, 0, 0, 0.72);
 }
 
+/* Fallback if pre-paint hasn't set data-resolved-theme yet */
 @media (prefers-color-scheme: dark) {
-  :root[data-theme="system"] {
+  :root[data-theme="system"]:not([data-resolved-theme="light"]) {
     color-scheme: dark;
-    --surface-canvas: #10100F;
-    --surface-tray: #181816;
-    --surface-well: #222220;
-    --surface-glass: rgba(24, 24, 22, 0.82);
-    --border-hairline: #2D2C29;
-    --border-strong: #403E3A;
-    --ink-primary: #F4F2EC;
-    --ink-secondary: #A19D94;
-    --ink-muted: #7C7870;
-    --cta-bg: #F4F2EC;
-    --cta-fg: #111110;
-    --accent-primary: #F4F2EC;
-    --accent-fg: #111110;
-    --accent-soft: #262522;
-    --dot-grid: rgba(244, 242, 236, 0.055);
+    --surface-canvas: #141412;
+    --surface-tray: #1D1C19;
+    --surface-well: #262521;
+    --surface-glass: rgba(29, 28, 25, 0.92);
+    --nav-glass-bg: rgba(28, 27, 24, 0.84);
+    --nav-glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    --border-hairline: #2F2E2A;
+    --border-strong: #45433D;
+    --ink-primary: #F2EFE9;
+    --ink-secondary: #A49F96;
+    --ink-muted: #7D7971;
+    --cta-bg: #F2EFE9;
+    --cta-fg: #141412;
+    --accent-primary: #F2EFE9;
+    --accent-fg: #141412;
+    --accent-soft: rgba(242, 239, 233, 0.12);
     --ok-ink: #4ADE80;
     --ok-wash: rgba(74, 222, 128, 0.14);
     --warn-ink: #FBBF24;
     --warn-wash: rgba(251, 191, 36, 0.14);
     --err-ink: #F87171;
     --err-wash: rgba(248, 113, 113, 0.14);
-    --switch-off-bg: #32302C;
-    --switch-knob: #F4F2EC;
+    --switch-off-bg: #35332E;
+    --switch-knob: #F2EFE9;
     --backdrop: rgba(0, 0, 0, 0.72);
   }
 }
 
 /* Pure OLED Pitch Black Override */
-:root[data-oled="true"][data-theme="dark"],
-:root[data-oled="true"]:has(> head > meta[name="color-scheme"][content="dark"]) {
+:root[data-oled="true"][data-resolved-theme="dark"],
+:root[data-oled="true"][data-theme="dark"] {
   --surface-canvas: #000000;
-  --surface-tray: #0A0A09;
-  --surface-well: #151513;
-  --surface-glass: rgba(10, 10, 9, 0.88);
-  --border-hairline: #22211F;
+  --surface-tray: #0B0B0A;
+  --surface-well: #161614;
+  --surface-glass: rgba(11, 11, 10, 0.94);
+  --nav-glass-bg: rgba(12, 12, 11, 0.88);
+  --border-hairline: #242320;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root[data-oled="true"][data-theme="system"] {
-    --surface-canvas: #000000;
-    --surface-tray: #0A0A09;
-    --surface-well: #151513;
-    --surface-glass: rgba(10, 10, 9, 0.88);
-    --border-hairline: #22211F;
-  }
+/* === 8 Swappable Mineral Skins (Token-Only Swap, Light + Resolved Dark) === */
+:root[data-palette="monolith"] {
+  /* Uses warm paper / warm charcoal base tokens directly */
+}
+:root[data-resolved-theme="dark"][data-palette="monolith"] {
+  --accent-primary: #F2EFE9;
+  --accent-fg: #141412;
+  --accent-soft: rgba(242, 239, 233, 0.12);
 }
 
-/* === 8 Swappable Mineral Skins (Token-Only Swap) === */
 :root[data-palette="pure-ink"] {
-  --signal-dot: #737373;
+  --surface-canvas: #FFFFFF;
+  --surface-tray: #FFFFFF;
+  --surface-well: #F4F4F2;
+  --border-hairline: #E4E4E0;
+  --accent-primary: #111111;
+  --accent-fg: #FFFFFF;
+  --accent-soft: #F0F0ED;
+}
+:root[data-resolved-theme="dark"][data-palette="pure-ink"] {
+  --surface-canvas: #0E0E0E;
+  --surface-tray: #171717;
+  --surface-well: #222222;
+  --border-hairline: #2E2E2E;
+  --accent-primary: #FFFFFF;
+  --accent-fg: #0E0E0E;
+  --accent-soft: #222222;
 }
 
 :root[data-palette="matcha"] {
   --accent-primary: #2F5D43;
   --accent-fg: #FFFFFF;
-  --accent-soft: rgba(47, 93, 67, 0.14);
-  --signal-dot: #3F8C61;
+  --accent-soft: rgba(47, 93, 67, 0.12);
 }
-:root[data-theme="dark"][data-palette="matcha"],
-:root:has(> head > meta[name="color-scheme"][content="dark"])[data-palette="matcha"] {
+:root[data-resolved-theme="dark"][data-palette="matcha"] {
   --accent-primary: #8FD1A9;
   --accent-fg: #0D2618;
   --accent-soft: rgba(143, 209, 169, 0.16);
-  --signal-dot: #8FD1A9;
 }
 
 :root[data-palette="lily-dusk"] {
   --accent-primary: #6750A4;
   --accent-fg: #FFFFFF;
-  --accent-soft: rgba(103, 80, 164, 0.14);
-  --signal-dot: #7F67BE;
+  --accent-soft: rgba(103, 80, 164, 0.12);
 }
-:root[data-theme="dark"][data-palette="lily-dusk"],
-:root:has(> head > meta[name="color-scheme"][content="dark"])[data-palette="lily-dusk"] {
+:root[data-resolved-theme="dark"][data-palette="lily-dusk"] {
   --surface-canvas: #141318;
-  --surface-tray: #1E1C24;
-  --surface-well: #282530;
+  --surface-tray: #1D1B23;
+  --surface-well: #272430;
   --border-hairline: #34303F;
   --accent-primary: #D0BCFF;
   --accent-fg: #2D1860;
   --accent-soft: rgba(208, 188, 255, 0.16);
-  --signal-dot: #A8DAB5;
 }
 
 :root[data-palette="clay"] {
   --accent-primary: #A64D32;
   --accent-fg: #FFFFFF;
-  --accent-soft: rgba(166, 77, 50, 0.14);
-  --signal-dot: #E84C22;
+  --accent-soft: rgba(166, 77, 50, 0.12);
 }
-:root[data-theme="dark"][data-palette="clay"],
-:root:has(> head > meta[name="color-scheme"][content="dark"])[data-palette="clay"] {
+:root[data-resolved-theme="dark"][data-palette="clay"] {
   --accent-primary: #E09275;
   --accent-fg: #2B1008;
   --accent-soft: rgba(224, 146, 117, 0.16);
-  --signal-dot: #E84C22;
 }
 
 :root[data-palette="cobalt"] {
   --accent-primary: #214EC4;
   --accent-fg: #FFFFFF;
-  --accent-soft: rgba(33, 78, 196, 0.14);
-  --signal-dot: #3B82F6;
+  --accent-soft: rgba(33, 78, 196, 0.12);
 }
-:root[data-theme="dark"][data-palette="cobalt"],
-:root:has(> head > meta[name="color-scheme"][content="dark"])[data-palette="cobalt"] {
+:root[data-resolved-theme="dark"][data-palette="cobalt"] {
   --accent-primary: #7FA8FF;
   --accent-fg: #0B1B47;
   --accent-soft: rgba(127, 168, 255, 0.16);
-  --signal-dot: #7FA8FF;
 }
 
 :root[data-palette="sakura"] {
   --accent-primary: #B04968;
   --accent-fg: #FFFFFF;
-  --accent-soft: rgba(176, 73, 104, 0.14);
-  --signal-dot: #DB6B8C;
+  --accent-soft: rgba(176, 73, 104, 0.12);
 }
-:root[data-theme="dark"][data-palette="sakura"],
-:root:has(> head > meta[name="color-scheme"][content="dark"])[data-palette="sakura"] {
+:root[data-resolved-theme="dark"][data-palette="sakura"] {
   --accent-primary: #F2B8C6;
   --accent-fg: #421222;
   --accent-soft: rgba(242, 184, 198, 0.16);
-  --signal-dot: #F2B8C6;
 }
 
 :root[data-palette="amber"] {
   --accent-primary: #A66B14;
   --accent-fg: #FFFFFF;
-  --accent-soft: rgba(166, 107, 20, 0.14);
-  --signal-dot: #E59A23;
+  --accent-soft: rgba(166, 107, 20, 0.12);
 }
-:root[data-theme="dark"][data-palette="amber"],
-:root:has(> head > meta[name="color-scheme"][content="dark"])[data-palette="amber"] {
+:root[data-resolved-theme="dark"][data-palette="amber"] {
   --accent-primary: #F0BC5E;
   --accent-fg: #301E03;
   --accent-soft: rgba(240, 188, 94, 0.16);
-  --signal-dot: #F0BC5E;
+}
+
+/* Re-apply OLED canvas over skin overrides when OLED is active */
+:root[data-oled="true"][data-resolved-theme="dark"] {
+  --surface-canvas: #000000;
+  --surface-tray: #0B0B0A;
+  --surface-well: #161614;
+  --surface-glass: rgba(11, 11, 10, 0.94);
+  --nav-glass-bg: rgba(12, 12, 11, 0.88);
+  --border-hairline: #242320;
+}
+
+/* Corner Style Presets (Lily Station) */
+:root[data-corner-style="rounded"] {
+  --r-card: 26px;
+  --r-lg: 24px;
+  --r-xl: 26px;
+}
+:root[data-corner-style="balanced"] {
+  --r-card: 18px;
+  --r-lg: 16px;
+  --r-xl: 18px;
+}
+:root[data-corner-style="crisp"] {
+  --r-card: 12px;
+  --r-lg: 12px;
+  --r-xl: 12px;
+}
+
+/* Instant theme/palette switch without mass transition lag */
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
 }

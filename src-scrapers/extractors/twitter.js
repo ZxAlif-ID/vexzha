@@ -1,11 +1,62 @@
-import { buildErrorResult, buildMediaResult } from '../core/normalize.js';
+import { buildErrorResult, buildMediaResult, buildProfileFeedResult } from '../core/normalize.js';
 
 export function parseTwitterStatusId(url) {
   const m = /(?:twitter\.com|x\.com)\/(?:[^/]+|i\/web)\/status\/(\d+)/i.exec(url);
   return m ? m[1] : '';
 }
 
+export function isTwitterProfileUrl(url) {
+  try {
+    const u = new URL(url);
+    const p = u.pathname.replace(/\/+$/, '');
+    if (!p || p === '/' || /\/status\/\d+/i.test(p)) return false;
+    if (/^\/(?:home|explore|notifications|messages|search|settings|i)\b/i.test(p)) return false;
+    return /^\/[A-Za-z0-9_]{1,20}(?:\/(?:media|likes|with_replies))?$/.test(p);
+  } catch {
+    return false;
+  }
+}
+
+export async function extractTwitterProfile(url, opts = {}, ctx = {}) {
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const handle = new URL(url).pathname.split('/').filter(Boolean)[0] || 'user';
+
+  const fxUser = await ctx.fetchJson(`https://api.fxtwitter.com/${encodeURIComponent(handle)}`);
+  const u = fxUser.ok ? fxUser.data?.user : null;
+
+  return buildProfileFeedResult({
+    engine: u ? 'fxtwitter_profile_gated' : 'twitter_profile_gated',
+    platform: 'X / Twitter',
+    platformKey: 'twitter',
+    url: `https://x.com/${handle}`,
+    title: u?.name ? `${u.name} (@${handle})` : `@${handle}`,
+    author: u?.name || handle,
+    handle: `@${handle}`,
+    avatar: u?.avatar_url || '',
+    bio: u?.description || '',
+    stats: {
+      followers: Number(u?.followers) || 0,
+      following: Number(u?.following) || 0,
+      likes: Number(u?.likes) || 0,
+      posts: Number(u?.tweets) || 0
+    },
+    page,
+    pageSize,
+    hasMore: false,
+    nextCursor: null,
+    items: [],
+    needsCookies: true,
+    engineFallback: 'gallery-dl',
+    warnings: ['X/Twitter timeline feeds require Cookie Profile sign-in or gallery-dl.']
+  });
+}
+
 export async function extractTwitter(url, ctx) {
+  if (isTwitterProfileUrl(url)) {
+    return extractTwitterProfile(url, { page: 1, pageSize: 8 }, ctx);
+  }
+
   const statusId = parseTwitterStatusId(url);
   if (!statusId) {
     return buildErrorResult(url, 'Invalid X/Twitter status URL', { platform: 'X / Twitter', platformKey: 'twitter' });
@@ -121,5 +172,10 @@ export async function extractTwitter(url, ctx) {
     });
   }
 
-  return buildErrorResult(url, 'Could not extract X/Twitter post', { platform: 'X / Twitter', platformKey: 'twitter' });
+  return buildErrorResult(url, 'Could not extract X/Twitter post', {
+    platform: 'X / Twitter',
+    platformKey: 'twitter',
+    needsCookies: true,
+    engineFallback: 'gallery-dl'
+  });
 }

@@ -1,4 +1,10 @@
-import { buildErrorResult, buildMediaResult, decodeHtmlEntities } from '../core/normalize.js';
+import { buildErrorResult, buildMediaResult, buildProfileFeedResult, decodeHtmlEntities } from '../core/normalize.js';
+
+export function isRedditProfileUrl(url) {
+  const clean = String(url || '').split('?')[0];
+  if (/\/comments\//i.test(clean)) return false;
+  return /reddit\.com\/(?:user|u|r)\/[^/?#]+(?:\/(?:submitted|posts|hot|new|top|rising))?\/?$/i.test(clean);
+}
 
 export function parseRedditPostData(post, sourceUrl) {
   if (!post) return null;
@@ -68,6 +74,73 @@ export function parseRedditPostData(post, sourceUrl) {
   });
 }
 
+export async function extractRedditProfile(url, opts = {}, ctx = {}) {
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const cursor = opts.cursor ? String(opts.cursor) : '';
+  const cleanBase = url.split('?')[0].replace(/\/+$/, '');
+  const jsonUrl = `${cleanBase}.json?limit=${pageSize}&raw_json=1${cursor ? `&after=${encodeURIComponent(cursor)}` : ''}`;
+
+  const res = await ctx.fetchJson(jsonUrl, { headers: { Accept: 'application/json' } });
+  const listing = res.ok ? res.data?.data : null;
+  if (!listing || !Array.isArray(listing.children)) {
+    return buildErrorResult(url, 'Reddit feed unavailable or rate-limited', { platform: 'Reddit', platformKey: 'reddit' });
+  }
+
+  const m = /reddit\.com\/(user|u|r)\/([^/?#]+)/i.exec(cleanBase);
+  const kind = m?.[1]?.toLowerCase() === 'r' ? 'r' : 'u';
+  const name = m?.[2] || 'reddit';
+  const handle = `${kind}/${name}`;
+
+  const items = [];
+  for (const child of listing.children) {
+    const d = child?.data;
+    if (!d) continue;
+    const postUrl = d.permalink ? `https://www.reddit.com${d.permalink}` : (d.url || cleanBase);
+    const parsed = parseRedditPostData(d, postUrl);
+    const previewThumb = decodeHtmlEntities(d.preview?.images?.[0]?.source?.url || '');
+    const thumb = parsed?.thumbnail || (previewThumb || (/^https?:\/\//i.test(d.thumbnail || '') ? d.thumbnail : ''));
+    const dlUrl = parsed?.formats?.[0]?.url || (/\.(?:jpg|jpeg|png|webp|gif|mp4)(?:\?.*)?$/i.test(d.url || '') ? decodeHtmlEntities(d.url) : '');
+    const mediaType = parsed?.contentType === 'carousel'
+      ? 'carousel'
+      : (parsed?.contentType === 'video' || d.is_video ? 'video' : 'image');
+
+    items.push({
+      id: String(d.id || d.name || items.length),
+      url: postUrl,
+      title: d.title || 'Reddit Post',
+      thumbnail: thumb,
+      duration: Number(d.secure_media?.reddit_video?.duration || d.media?.reddit_video?.duration || 0),
+      mediaType,
+      downloadUrl: dlUrl,
+      stats: {
+        likes: Number(d.score) || 0,
+        comments: Number(d.num_comments) || 0
+      }
+    });
+    if (items.length >= pageSize) break;
+  }
+
+  const nextCursor = listing.after || null;
+  return buildProfileFeedResult({
+    engine: 'reddit_feed_json',
+    platform: 'Reddit',
+    platformKey: 'reddit',
+    url: cleanBase,
+    title: handle,
+    author: handle,
+    handle,
+    avatar: items[0]?.thumbnail || '',
+    bio: '',
+    stats: { posts: items.length },
+    page,
+    pageSize,
+    hasMore: Boolean(nextCursor),
+    nextCursor,
+    items
+  });
+}
+
 export async function extractReddit(url, ctx) {
   const target = url.includes('redd.it') && !url.includes('v.redd.it') && !url.includes('i.redd.it')
     ? await ctx.resolveRedirects(url)
@@ -86,6 +159,10 @@ export async function extractReddit(url, ctx) {
       formats: [{ id: 'red_cdn', label: isVid ? 'HLS Stream' : 'Direct Image', ext: isVid ? 'm3u8' : 'jpg', quality: 'Original', url: mediaUrl, hasVideo: isVid, hasAudio: isVid, isHls: isVid }],
       sourceUrl: target
     });
+  }
+
+  if (isRedditProfileUrl(target)) {
+    return extractRedditProfile(target, { page: 1, pageSize: 8 }, ctx);
   }
 
   const jsonUrl = target.split('?')[0].replace(/\/+$/, '') + '.json?raw_json=1';

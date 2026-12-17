@@ -1,4 +1,87 @@
-import { buildErrorResult, buildMediaResult, decodeHtmlEntities, extractBalancedJson } from '../core/normalize.js';
+import { buildErrorResult, buildMediaResult, buildProfileFeedResult, decodeHtmlEntities, extractBalancedJson } from '../core/normalize.js';
+
+export function isMastodonProfileUrl(url) {
+  try {
+    const u = new URL(url);
+    if (/\/(?:statuses|notice|notes)\//i.test(u.pathname)) return false;
+    return /^\/(?:@[^/]+|users\/[^/]+)\/?$/.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+export async function extractMastodonProfile(url, opts = {}, ctx = {}) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return buildErrorResult(url, 'Invalid Fediverse profile URL', { platform: 'Mastodon / Fediverse', platformKey: 'mastodon' });
+  }
+
+  const m = /^\/(?:@([^/]+)|users\/([^/]+))\/?$/.exec(u.pathname);
+  if (!m) {
+    return buildErrorResult(url, 'Invalid Mastodon account path', { platform: 'Mastodon / Fediverse', platformKey: 'mastodon' });
+  }
+  const acct = m[1] || m[2];
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const cursor = opts.cursor ? String(opts.cursor) : '';
+
+  const lookup = await ctx.fetchJson(`${u.origin}/api/v1/accounts/lookup?acct=${encodeURIComponent(acct)}`);
+  const account = lookup.ok ? lookup.data : null;
+  if (!account?.id) {
+    return buildErrorResult(url, 'Fediverse account lookup failed', { platform: 'Mastodon / Fediverse', platformKey: 'mastodon' });
+  }
+
+  const statusesUrl = `${u.origin}/api/v1/accounts/${account.id}/statuses?limit=${pageSize}&only_media=true${cursor ? `&max_id=${encodeURIComponent(cursor)}` : ''}`;
+  const stRes = await ctx.fetchJson(statusesUrl);
+  const statuses = Array.isArray(stRes.data) ? stRes.data : [];
+
+  const items = statuses.slice(0, pageSize).map((st, idx) => {
+    const media = st.media_attachments || [];
+    const first = media[0] || {};
+    const mType = media.length > 1
+      ? 'carousel'
+      : (first.type === 'video' || first.type === 'gifv' ? 'video' : (first.type === 'audio' ? 'audio' : 'image'));
+    return {
+      id: String(st.id || idx),
+      url: st.url || `${u.origin}/@${acct}/${st.id}`,
+      title: decodeHtmlEntities((st.content || '').replace(/<[^>]+>/g, ' ')).trim().slice(0, 80) || `Status #${st.id}`,
+      thumbnail: first.preview_url || first.url || '',
+      duration: Number(first.meta?.original?.duration) || 0,
+      mediaType: mType,
+      downloadUrl: first.url || '',
+      stats: {
+        likes: Number(st.favourites_count) || 0,
+        reposts: Number(st.reblogs_count) || 0,
+        replies: Number(st.replies_count) || 0
+      }
+    };
+  });
+
+  const nextCursor = statuses.length >= pageSize ? String(statuses[statuses.length - 1].id) : null;
+  return buildProfileFeedResult({
+    engine: 'mastodon_profile_api',
+    platform: 'Mastodon / Fediverse',
+    platformKey: 'mastodon',
+    url: account.url || url,
+    title: account.display_name || `@${account.acct || acct}`,
+    author: account.display_name || account.username || acct,
+    handle: `@${account.acct || acct}`,
+    avatar: account.avatar || '',
+    bio: decodeHtmlEntities((account.note || '').replace(/<[^>]+>/g, ' ')).trim(),
+    stats: {
+      followers: Number(account.followers_count) || 0,
+      following: Number(account.following_count) || 0,
+      posts: Number(account.statuses_count) || items.length
+    },
+    page,
+    pageSize,
+    hasMore: Boolean(nextCursor),
+    nextCursor,
+    items
+  });
+}
 
 export async function extractFediverseAndTumblr(url, ctx, key) {
   if (key === 'tumblr') {
@@ -41,6 +124,10 @@ export async function extractFediverseAndTumblr(url, ctx, key) {
 
   // Mastodon & Misskey Fediverse API
   try {
+    if (isMastodonProfileUrl(url)) {
+      return await extractMastodonProfile(url, { page: 1, pageSize: 8 }, ctx);
+    }
+
     const u = new URL(url);
     const mastoId = /\/(?:@[^/]+|users\/[^/]+\/statuses|notice)\/(\d+)/.exec(u.pathname);
     if (mastoId) {

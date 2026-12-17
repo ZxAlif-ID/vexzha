@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" dir="ltr" data-theme="dark" data-palette="monolith" data-oled="false">
+<html lang="en" dir="ltr" data-theme="system" data-resolved-theme="dark" data-palette="monolith" data-oled="false" data-corner-style="rounded">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -9,10 +9,18 @@
       try {
         var raw = localStorage.getItem('vexzha_settings_v1');
         var s = raw ? JSON.parse(raw) : {};
-        var theme = s.theme === 'dark' || s.theme === 'light' || s.theme === 'system' ? s.theme : 'dark';
-        document.documentElement.setAttribute('data-theme', theme);
-        document.documentElement.setAttribute('data-palette', s.palette || 'monolith');
-        document.documentElement.setAttribute('data-oled', String(Boolean(s.oled)));
+        var theme = s.theme === 'dark' || s.theme === 'light' || s.theme === 'system' ? s.theme : 'system';
+        var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var resolved = theme === 'system' ? (sysDark ? 'dark' : 'light') : theme;
+        var corner = s.cornerStyle === 'balanced' || s.cornerStyle === 'crisp' ? s.cornerStyle : 'rounded';
+        var root = document.documentElement;
+        root.setAttribute('data-theme', theme);
+        root.setAttribute('data-resolved-theme', resolved);
+        root.setAttribute('data-palette', s.palette || 'monolith');
+        root.setAttribute('data-oled', String(Boolean(s.oled)));
+        root.setAttribute('data-corner-style', corner);
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        if (meta) meta.setAttribute('content', resolved);
       } catch (e) {}
     })();
   </script>
@@ -20,23 +28,24 @@
   <link rel="stylesheet" href="./css/style.css">
 </head>
 <body style="background:transparent;">
-  <div class="bottom-zone bottom-zone--sheet" style="padding-block-end:calc(16px + var(--vx-safe-bottom, env(safe-area-inset-bottom, 0px)));">
-    <section class="stage-card" style="inline-size:100%;max-inline-size:440px;">
+  <div class="share-sheet-wrap">
+    <section class="stage-card" style="inline-size:100%;max-inline-size:440px;margin-inline:auto;">
       <div class="sheet-handle" aria-hidden="true"></div>
       <div class="sheet-head">
         <div class="stack-xs" style="min-inline-size:0;flex:1 1 auto;">
           <h1 class="sheet-title" id="sh-title">Vexzha Quick Save</h1>
-          <span class="tiny mono" id="sh-url">Detecting shared URL...</span>
+          <span class="tiny mono" id="sh-url" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Detecting shared URL...</span>
         </div>
         <button type="button" class="btn btn--sm" id="sh-close">Close</button>
       </div>
-      <div class="stack-md" style="padding:16px;" id="sh-body">
+      <div class="stack-md" style="padding:14px;max-block-size:74dvh;overflow-y:auto;" id="sh-body">
+        <div id="sh-presets" class="stack-sm"></div>
         <div>
           <label class="field-label" for="sh-rename">Filename</label>
           <input class="field-input" id="sh-rename" type="text" placeholder="Media filename">
         </div>
         <div class="hairline-list" id="sh-formats"></div>
-        <button type="button" class="btn btn--primary" id="sh-go" style="inline-size:100%;">Download in Background</button>
+        <button type="button" class="btn btn--primary" id="sh-go" style="inline-size:100%;">Download Selected</button>
       </div>
     </section>
   </div>

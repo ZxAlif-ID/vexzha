@@ -1,14 +1,14 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it using the metadata from this file."
 title: "Vexzha"
-abstract: "Vexzha Monolith — Sub-5MB Android APK & iOS IPA universal media downloader, Origin Lens, Live WebView Sniffer, and 15 on-device studio labs."
+abstract: "Vexzha Universal — Overpower Android APK (yt-dlp + aria2c + FFmpeg) & iOS universal media downloader, Origin Lens, Live WebView Sniffer, and studio tools."
 type: software
 authors:
   - alias: "ZxAlif-ID"
 repository-code: "https://github.com/ZxAlif-ID/vexzha"
 license: "Apache-2.0"
-version: "0.2.0-alpha.3" # x-release-please-version
-date-released: "2026-12-16"
+version: "0.3.0" # x-release-please-version
+date-released: "2026-12-17"
 keywords:
   - "downloader"
   - "android"

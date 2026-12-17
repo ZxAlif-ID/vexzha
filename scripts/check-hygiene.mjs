@@ -6,7 +6,20 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = resolve(__dirname, '..');
 
-const SKIP = new Set(['.git', 'node_modules', 'dist', 'build', '__pycache__', '.venv', 'capacitor-cordova-android-plugins']);
+const SKIP = new Set([
+  '.git',
+  '.gradle',
+  'node_modules',
+  'dist',
+  'build',
+  'dist-assets',
+  'release-assets',
+  'all-assets',
+  'Pods',
+  '__pycache__',
+  '.venv',
+  'capacitor-cordova-android-plugins'
+]);
 const FORBIDDEN_NAMES = new Set(['AGENTS.md', 'GEMINI.md', 'CLAUDE.md', 'TASKS.md', 'task.md']);
 const PATTERNS = [
   new RegExp(['[A-Za-z]:\\\\Us', 'ers\\\\[^\\\\\\s"\'`]+'].join(''), 'i'),
@@ -14,7 +27,8 @@ const PATTERNS = [
   new RegExp(['/ho', 'me/[^/\\s"\'`]+'].join('')),
   new RegExp(['[A-Za-z]:\\\\Bac', 'kup\\\\[^\\s"\'`]+'].join(''), 'i'),
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  new RegExp(['GNU GENERAL PUBLIC ', 'LICENSE|SPDX-License-Identifier:\\s*GPL'].join(''), 'i')
 ];
 
 const findings = [];

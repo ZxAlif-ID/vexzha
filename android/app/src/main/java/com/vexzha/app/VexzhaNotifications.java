@@ -14,10 +14,12 @@ public final class VexzhaNotifications {
     public static final String CHANNEL_ID = "vexzha_downloads";
     public static final String CHANNEL_PROGRESS = "vexzha_downloads_progress";
     public static final String CHANNEL_COMPLETE = "vexzha_downloads_complete";
+    public static final int PROGRESS_NOTIF_ID = 4401;
 
     private VexzhaNotifications() {}
 
     public static void ensureChannel(Context ctx) {
+        if (ctx == null) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager nm = ctx.getSystemService(NotificationManager.class);
             if (nm == null) return;
@@ -49,6 +51,11 @@ public final class VexzhaNotifications {
         }
     }
 
+    public static int notifIdForTask(String taskId) {
+        String key = (taskId != null && !taskId.isEmpty()) ? taskId : "vx_default";
+        return 6000 + Math.abs(key.hashCode() % 100000);
+    }
+
     private static int pendingFlags() {
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -63,6 +70,12 @@ public final class VexzhaNotifications {
         return PendingIntent.getActivity(ctx, reqCode, launch, pendingFlags());
     }
 
+    private static PendingIntent cancelAllPendingIntent(Context ctx) {
+        Intent cancelIntent = new Intent(ctx.getApplicationContext(), DownloadForegroundService.class);
+        cancelIntent.setAction(DownloadForegroundService.ACTION_CANCEL);
+        return PendingIntent.getService(ctx.getApplicationContext(), 4402, cancelIntent, pendingFlags());
+    }
+
     private static PendingIntent openFilePendingIntent(Context ctx, int reqCode, Uri fileUri, String mime) {
         if (fileUri != null) {
             try {
@@ -75,27 +88,32 @@ public final class VexzhaNotifications {
         return openAppPendingIntent(ctx, reqCode);
     }
 
-    public static Notification buildProgress(Context ctx, String title, String text, int progress) {
+    public static Notification buildProgress(Context ctx, String title, String text, int progress, int activeCount) {
         ensureChannel(ctx);
         int pct = Math.max(0, Math.min(100, progress));
+        String displayTitle = (title != null && !title.isEmpty()) ? title : "Vexzha";
+        if (activeCount > 1 && !displayTitle.contains("active")) {
+            displayTitle = displayTitle + " (" + activeCount + " active)";
+        }
         return new NotificationCompat.Builder(ctx, CHANNEL_PROGRESS)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title)
-            .setContentText(text)
+            .setContentTitle(displayTitle)
+            .setContentText(text != null ? text : "Downloading media...")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
-            .setContentIntent(openAppPendingIntent(ctx, 4401))
+            .setContentIntent(openAppPendingIntent(ctx, PROGRESS_NOTIF_ID))
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelAllPendingIntent(ctx))
             .setProgress(100, pct, pct <= 0)
             .build();
     }
 
-    public static void showProgress(Context ctx, int notifId, String title, String detail, int percent) {
-        try {
-            NotificationManager nm = ctx.getSystemService(NotificationManager.class);
-            if (nm == null) return;
-            nm.notify(notifId, buildProgress(ctx, title, detail, percent));
-        } catch (Exception ignored) {}
+    public static Notification buildProgress(Context ctx, String title, String text, int progress) {
+        return buildProgress(ctx, title, text, progress, 1);
+    }
+
+    public static void showComplete(Context ctx, String taskId, String filename, String displayPath, Uri fileUri, String mime) {
+        showComplete(ctx, notifIdForTask(taskId), filename, displayPath, fileUri, mime);
     }
 
     public static void showComplete(Context ctx, int notifId, String filename, String displayPath, Uri fileUri, String mime) {
@@ -116,12 +134,16 @@ public final class VexzhaNotifications {
         } catch (Exception ignored) {}
     }
 
+    public static void showFailed(Context ctx, String taskId, String filename, String reason) {
+        showFailed(ctx, notifIdForTask(taskId), filename, reason);
+    }
+
     public static void showFailed(Context ctx, int notifId, String filename, String reason) {
         try {
             ensureChannel(ctx);
             NotificationManager nm = ctx.getSystemService(NotificationManager.class);
             if (nm == null) return;
-            String msg = (reason != null && !reason.isEmpty()) ? reason : "Download failed";
+            String msg = Sanitizer.redactDiagnostic((reason != null && !reason.isEmpty()) ? reason : "Download failed");
             NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CHANNEL_COMPLETE)
                 .setSmallIcon(android.R.drawable.stat_notify_error)
                 .setContentTitle("Failed: " + filename)

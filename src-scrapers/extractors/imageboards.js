@@ -1,6 +1,196 @@
-import { buildErrorResult, buildMediaResult, decodeHtmlEntities } from '../core/normalize.js';
+import { buildErrorResult, buildMediaResult, buildProfileFeedResult, decodeHtmlEntities } from '../core/normalize.js';
+
+export function isImageboardProfileUrl(url, key) {
+  const clean = String(url || '').split('?')[0];
+  if (key === 'kemono' || key === 'coomer') {
+    return /\/[^/]+\/user\/[^/?#]+\/?$/i.test(clean) && !/\/post\//i.test(clean);
+  }
+  if (key === 'danbooru' || key === 'e621') {
+    return /\/posts\/?$/i.test(clean) || (/[?&]tags=/i.test(url) && !/posts\/\d+/i.test(clean));
+  }
+  if (key === 'konachan' || key === 'yandere') {
+    return /\/post\/?$/i.test(clean) && !/post\/show\/\d+/i.test(clean);
+  }
+  if (key === 'gelbooru' || key === 'safebooru' || key === 'rule34') {
+    return /[?&]s=list/i.test(url) || (/[?&]tags=/i.test(url) && !/[?&]id=\d+/i.test(url));
+  }
+  return false;
+}
+
+export async function extractImageboardProfile(url, opts = {}, ctx = {}, key = 'danbooru') {
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const offset = opts.cursor ? Math.max(0, Number(opts.cursor) || 0) : (page - 1) * pageSize;
+
+  if (key === 'kemono' || key === 'coomer') {
+    const km = /\/([^/]+)\/user\/([^/?#]+)/.exec(url);
+    if (!km) return buildErrorResult(url, `Invalid ${key} creator URL`, { platform: key, platformKey: key });
+    const host = key === 'coomer' ? 'https://coomer.su' : 'https://kemono.su';
+    const [, service, userId] = km;
+    const [postsRes, profRes] = await Promise.all([
+      ctx.fetchJson(`${host}/api/v1/${service}/user/${userId}/posts?o=${offset}`),
+      ctx.fetchJson(`${host}/api/v1/${service}/user/${userId}/profile`)
+    ]);
+    const list = Array.isArray(postsRes.data) ? postsRes.data : [];
+    const sliced = (list.length > pageSize ? list.slice(0, pageSize) : list).map((p, idx) => {
+      const f = p.file?.path ? p.file : (p.attachments?.[0] || {});
+      const thumb = f.path ? `${host}/data${f.path}` : '';
+      const ext = (f.name || f.path || '').split('.').pop().toLowerCase();
+      const isVid = ['mp4', 'webm', 'mov', 'm4v'].includes(ext);
+      return {
+        id: String(p.id || idx),
+        url: `${host}/${service}/user/${userId}/post/${p.id}`,
+        title: p.title || `${userId} #${p.id}`,
+        thumbnail: isVid ? '' : thumb,
+        duration: 0,
+        mediaType: (p.attachments?.length || 0) > 1 ? 'carousel' : (isVid ? 'video' : 'image'),
+        downloadUrl: thumb,
+        stats: {}
+      };
+    });
+    const prof = profRes.ok ? profRes.data : {};
+    const hasMore = list.length >= pageSize;
+    return buildProfileFeedResult({
+      engine: `${key}_creator_feed`,
+      platform: key === 'coomer' ? 'Coomer' : 'Kemono',
+      platformKey: key,
+      isAdult: key === 'coomer',
+      url,
+      title: prof?.name || `${userId} (${service})`,
+      author: prof?.name || userId,
+      handle: `@${userId}`,
+      avatar: `${host}/icons/${service}/${userId}`,
+      bio: '',
+      stats: { posts: Number(prof?.post_count) || sliced.length },
+      page,
+      pageSize,
+      hasMore,
+      nextCursor: hasMore ? String(offset + pageSize) : null,
+      items: sliced
+    });
+  }
+
+  let tags = '';
+  try {
+    tags = new URL(url).searchParams.get('tags') || '';
+  } catch {}
+
+  if (key === 'danbooru' || key === 'e621') {
+    const apiBase = key === 'danbooru' ? 'https://danbooru.donmai.us' : 'https://e621.net';
+    const res = await ctx.fetchJson(`${apiBase}/posts.json?limit=${pageSize}&page=${page}${tags ? `&tags=${encodeURIComponent(tags)}` : ''}`);
+    const raw = key === 'e621' ? (res.data?.posts || []) : (Array.isArray(res.data) ? res.data : []);
+    const items = raw.slice(0, pageSize).map((p, idx) => {
+      const fileUrl = p?.file_url || p?.file?.url || p?.large_file_url || '';
+      const ext = (p.file_ext || p.file?.ext || fileUrl.split('.').pop() || 'jpg').toLowerCase();
+      const isVid = ext === 'mp4' || ext === 'webm';
+      return {
+        id: String(p.id || idx),
+        url: `${apiBase}/posts/${p.id}`,
+        title: `${key} #${p.id}`,
+        thumbnail: p.preview_file_url || p.preview?.url || fileUrl,
+        duration: 0,
+        mediaType: isVid ? 'video' : 'image',
+        downloadUrl: fileUrl,
+        stats: { likes: Number(p.score?.total ?? p.score ?? 0) || 0 }
+      };
+    });
+    const hasMore = raw.length >= pageSize;
+    return buildProfileFeedResult({
+      engine: `${key}_tag_feed`,
+      platform: key === 'danbooru' ? 'Danbooru' : 'e621',
+      platformKey: key,
+      url,
+      title: tags ? `${key}: ${tags}` : key,
+      author: tags || key,
+      handle: tags ? `tags:${tags}` : '',
+      stats: { posts: items.length },
+      page,
+      pageSize,
+      hasMore,
+      nextCursor: hasMore ? String(page + 1) : null,
+      items
+    });
+  }
+
+  if (key === 'konachan' || key === 'yandere') {
+    const base = key === 'konachan' ? 'https://konachan.com' : 'https://yande.re';
+    const res = await ctx.fetchJson(`${base}/post.json?limit=${pageSize}&page=${page}${tags ? `&tags=${encodeURIComponent(tags)}` : ''}`);
+    const raw = Array.isArray(res.data) ? res.data : [];
+    const items = raw.slice(0, pageSize).map((p, idx) => ({
+      id: String(p.id || idx),
+      url: `${base}/post/show/${p.id}`,
+      title: `${key} #${p.id}`,
+      thumbnail: p.preview_url || p.sample_url || p.file_url || '',
+      duration: 0,
+      mediaType: 'image',
+      downloadUrl: p.file_url || p.jpeg_url || p.sample_url || '',
+      stats: { likes: Number(p.score) || 0 }
+    }));
+    const hasMore = raw.length >= pageSize;
+    return buildProfileFeedResult({
+      engine: `${key}_tag_feed`,
+      platform: key === 'konachan' ? 'Konachan' : 'Yande.re',
+      platformKey: key,
+      url,
+      title: tags ? `${key}: ${tags}` : key,
+      author: tags || key,
+      handle: tags ? `tags:${tags}` : '',
+      stats: { posts: items.length },
+      page,
+      pageSize,
+      hasMore,
+      nextCursor: hasMore ? String(page + 1) : null,
+      items
+    });
+  }
+
+  if (key === 'gelbooru' || key === 'safebooru' || key === 'rule34') {
+    const host = key === 'gelbooru' ? 'https://gelbooru.com' : (key === 'safebooru' ? 'https://safebooru.org' : 'https://api.rule34.xxx');
+    const pid = Math.max(0, page - 1);
+    const res = await ctx.fetchJson(`${host}/index.php?page=dapi&s=post&q=index&json=1&limit=${pageSize}&pid=${pid}${tags ? `&tags=${encodeURIComponent(tags)}` : ''}`);
+    const raw = Array.isArray(res.data) ? res.data : (Array.isArray(res.data?.post) ? res.data.post : []);
+    const items = raw.slice(0, pageSize).map((p, idx) => {
+      const fileUrl = p?.file_url || (p?.directory && p?.image ? `${host}/images/${p.directory}/${p.image}` : '');
+      const ext = fileUrl.split('?')[0].split('.').pop().toLowerCase();
+      const isVid = ext === 'mp4' || ext === 'webm';
+      return {
+        id: String(p.id || idx),
+        url: `${host}/index.php?page=post&s=view&id=${p.id}`,
+        title: `${key} #${p.id}`,
+        thumbnail: p.preview_url || fileUrl,
+        duration: 0,
+        mediaType: isVid ? 'video' : 'image',
+        downloadUrl: fileUrl,
+        stats: { likes: Number(p.score) || 0 }
+      };
+    });
+    const hasMore = raw.length >= pageSize;
+    return buildProfileFeedResult({
+      engine: `${key}_tag_feed`,
+      platform: key.charAt(0).toUpperCase() + key.slice(1),
+      platformKey: key,
+      isAdult: key === 'rule34',
+      url,
+      title: tags ? `${key}: ${tags}` : key,
+      author: tags || key,
+      handle: tags ? `tags:${tags}` : '',
+      stats: { posts: items.length },
+      page,
+      pageSize,
+      hasMore,
+      nextCursor: hasMore ? String(page + 1) : null,
+      items
+    });
+  }
+
+  return buildErrorResult(url, `Profile feed not supported for ${key}`, { platform: key, platformKey: key });
+}
 
 export async function extractImageboards(url, ctx, key) {
+  if (isImageboardProfileUrl(url, key)) {
+    return extractImageboardProfile(url, { page: 1, pageSize: 8 }, ctx, key);
+  }
+
   if (key === 'wallhaven') {
     const m = /wallhaven\.cc\/w\/([a-z0-9]+)/i.exec(url);
     if (m) {

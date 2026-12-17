@@ -1,4 +1,4 @@
-import { buildErrorResult, buildMediaResult, decodeHtmlEntities, extractBalancedJson } from '../core/normalize.js';
+import { buildErrorResult, buildMediaResult, buildProfileFeedResult, decodeHtmlEntities, extractBalancedJson } from '../core/normalize.js';
 
 async function resolveSoundCloudClientId(html, ctx) {
   const inline = /client_id=([a-zA-Z0-9]{20,40})/.exec(html);
@@ -12,8 +12,91 @@ async function resolveSoundCloudClientId(html, ctx) {
   return '';
 }
 
+export function isSoundCloudProfileUrl(url) {
+  try {
+    const u = new URL(url);
+    if (!u.hostname.includes('soundcloud.com') || u.hostname.startsWith('on.')) return false;
+    const segs = u.pathname.split('/').filter(Boolean);
+    if (segs.length === 1) return !['discover', 'stream', 'upload', 'search', 'charts'].includes(segs[0].toLowerCase());
+    return segs.length === 2 && ['tracks', 'popular-tracks', 'albums', 'sets', 'reposts'].includes(segs[1].toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+export async function extractSoundCloudProfile(url, opts = {}, ctx = {}) {
+  const target = url.includes('on.soundcloud.com') ? await ctx.resolveRedirects(url) : url;
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const offset = opts.cursor ? Math.max(0, Number(opts.cursor) || 0) : (page - 1) * pageSize;
+
+  const pageRes = await ctx.fetchText(target);
+  const hydration = extractBalancedJson(pageRes.body, /window\.__sc_hydration\s*=\s*/);
+  const userObj = Array.isArray(hydration) ? hydration.find((x) => x.hydratable === 'user')?.data : null;
+  if (!userObj?.id) {
+    return buildErrorResult(target, 'SoundCloud artist profile unavailable', { platform: 'SoundCloud', platformKey: 'soundcloud' });
+  }
+
+  const clientId = await resolveSoundCloudClientId(pageRes.body, ctx);
+  let tracks = [];
+  let hasMore = false;
+  let nextCursor = null;
+
+  if (clientId) {
+    const api = await ctx.fetchJson(
+      `https://api-v2.soundcloud.com/users/${userObj.id}/tracks?limit=${pageSize}&offset=${offset}&client_id=${encodeURIComponent(clientId)}`
+    );
+    if (api.ok && Array.isArray(api.data?.collection)) {
+      tracks = api.data.collection.slice(0, pageSize);
+      hasMore = Boolean(api.data.next_href) || tracks.length >= pageSize;
+      nextCursor = hasMore ? String(offset + pageSize) : null;
+    }
+  }
+
+  const items = tracks.map((t, idx) => ({
+    id: String(t.id || idx),
+    url: t.permalink_url || target,
+    title: t.title || `Track ${idx + 1}`,
+    thumbnail: (t.artwork_url || userObj.avatar_url || '').replace('-large', '-t500x500'),
+    duration: Math.round((t.duration || 0) / 1000),
+    mediaType: 'audio',
+    downloadUrl: '',
+    stats: {
+      views: Number(t.playback_count) || 0,
+      likes: Number(t.likes_count) || 0,
+      comments: Number(t.comment_count) || 0
+    }
+  }));
+
+  return buildProfileFeedResult({
+    engine: 'soundcloud_artist_feed',
+    platform: 'SoundCloud',
+    platformKey: 'soundcloud',
+    url: userObj.permalink_url || target,
+    title: userObj.username || userObj.permalink || 'SoundCloud Artist',
+    author: userObj.username || '',
+    handle: userObj.permalink ? `@${userObj.permalink}` : '',
+    avatar: (userObj.avatar_url || '').replace('-large', '-t500x500'),
+    bio: userObj.description || '',
+    stats: {
+      followers: Number(userObj.followers_count) || 0,
+      following: Number(userObj.followings_count) || 0,
+      posts: Number(userObj.track_count) || items.length
+    },
+    page,
+    pageSize,
+    hasMore,
+    nextCursor,
+    items
+  });
+}
+
 export async function extractSoundCloud(url, ctx) {
   const target = url.includes('on.soundcloud.com') ? await ctx.resolveRedirects(url) : url;
+  if (isSoundCloudProfileUrl(target)) {
+    return extractSoundCloudProfile(target, { page: 1, pageSize: 8 }, ctx);
+  }
+
   const page = await ctx.fetchText(target);
   const hydration = extractBalancedJson(page.body, /window\.__sc_hydration\s*=\s*/);
   const soundObj = Array.isArray(hydration) ? hydration.find((x) => x.hydratable === 'sound')?.data : null;

@@ -1,5 +1,100 @@
-import { buildErrorResult, buildMediaResult, decodeHtmlEntities, extractBalancedJson } from '../core/normalize.js';
+import { buildErrorResult, buildMediaResult, buildProfileFeedResult, decodeHtmlEntities, extractBalancedJson } from '../core/normalize.js';
 import { isWafChallenge } from '../core/httpClient.js';
+
+export function isInstagramProfileUrl(url) {
+  try {
+    const u = new URL(url);
+    const p = u.pathname.replace(/\/+$/, '');
+    if (!p || p === '/') return false;
+    if (/^\/(?:p|reel|tv|stories|explore|accounts)\b/i.test(p)) return false;
+    return /^\/[A-Za-z0-9._]+$/.test(p);
+  } catch {
+    return false;
+  }
+}
+
+export async function extractInstagramProfile(url, opts = {}, ctx = {}) {
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const offset = opts.cursor ? Math.max(0, Number(opts.cursor) || 0) : (page - 1) * pageSize;
+  const username = new URL(url).pathname.replace(/^\/+|\/+$/g, '');
+
+  const cookieHeader = ctx.cookieHeader || ctx.cookies || '';
+  const apiRes = await ctx.fetchJson(
+    `https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`,
+    {
+      mobile: true,
+      headers: {
+        'X-IG-App-ID': '936619743392459',
+        ...(cookieHeader ? { Cookie: cookieHeader } : {})
+      }
+    }
+  );
+  const user = apiRes.data?.data?.user;
+  if (user) {
+    const edges = user.edge_owner_to_timeline_media?.edges || [];
+    const mapped = edges.map((e, idx) => {
+      const n = e.node || {};
+      const isVid = Boolean(n.is_video && n.video_url);
+      return {
+        id: String(n.shortcode || n.id || idx),
+        url: n.shortcode ? `https://www.instagram.com/p/${n.shortcode}/` : url,
+        title: n.edge_media_to_caption?.edges?.[0]?.node?.text?.slice(0, 80) || `@${username} post`,
+        thumbnail: n.thumbnail_src || n.display_url || '',
+        duration: 0,
+        mediaType: n.__typename === 'GraphSidecar' ? 'carousel' : (isVid ? 'video' : 'image'),
+        downloadUrl: isVid ? n.video_url : (n.display_url || ''),
+        stats: {
+          likes: Number(n.edge_liked_by?.count ?? n.edge_media_preview_like?.count) || 0,
+          comments: Number(n.edge_media_to_comment?.count) || 0
+        }
+      };
+    });
+    const sliced = mapped.slice(offset, offset + pageSize);
+    const hasMore = offset + pageSize < mapped.length;
+    return buildProfileFeedResult({
+      engine: 'instagram_profile_api',
+      platform: 'Instagram',
+      platformKey: 'instagram',
+      url: `https://www.instagram.com/${username}/`,
+      title: user.full_name ? `${user.full_name} (@${username})` : `@${username}`,
+      author: user.full_name || username,
+      handle: `@${username}`,
+      avatar: user.profile_pic_url_hd || user.profile_pic_url || '',
+      bio: user.biography || '',
+      stats: {
+        followers: Number(user.edge_followed_by?.count) || 0,
+        following: Number(user.edge_follow?.count) || 0,
+        posts: Number(user.edge_owner_to_timeline_media?.count) || mapped.length
+      },
+      page,
+      pageSize,
+      hasMore,
+      nextCursor: hasMore ? String(offset + pageSize) : null,
+      items: sliced,
+      needsCookies: sliced.length === 0,
+      engineFallback: 'gallery-dl'
+    });
+  }
+
+  return buildProfileFeedResult({
+    engine: 'instagram_profile_gated',
+    platform: 'Instagram',
+    platformKey: 'instagram',
+    url: `https://www.instagram.com/${username}/`,
+    title: `@${username}`,
+    author: username,
+    handle: `@${username}`,
+    page,
+    pageSize,
+    hasMore: false,
+    nextCursor: null,
+    items: [],
+    needsCookies: true,
+    engineFallback: 'gallery-dl',
+    warnings: ['Instagram profile feed requires Cookie Profile sign-in or gallery-dl.']
+  });
+}
 
 export function parseInstagramHtml(html, sourceUrl) {
   const items = [];
@@ -105,11 +200,15 @@ export function parseInstagramHtml(html, sourceUrl) {
 }
 
 export async function extractInstagram(url, ctx) {
+  if (isInstagramProfileUrl(url)) {
+    return extractInstagramProfile(url, { page: 1, pageSize: 8 }, ctx);
+  }
   const clean = url.split('?')[0].replace(/\/+$/, '');
   const scMatch = /\/(?:p|reel|tv)\/([A-Za-z0-9_-]+)/.exec(clean);
   const embedUrl = scMatch ? `https://www.instagram.com/p/${scMatch[1]}/embed/captioned/` : url;
 
-  let res = await ctx.fetchText(embedUrl, { mobile: true, headers: { Cookie: ctx.cookies || '' } });
+  const cookieHeader = ctx.cookieHeader || ctx.cookies || '';
+  let res = await ctx.fetchText(embedUrl, { mobile: true, headers: cookieHeader ? { Cookie: cookieHeader } : {} });
   let parsed = parseInstagramHtml(res.body, url);
 
   if (!parsed && (isWafChallenge(res.status, res.headers, res.body) || !res.ok) && ctx.waguri) {
@@ -118,12 +217,16 @@ export async function extractInstagram(url, ctx) {
   }
   if (parsed) return parsed;
 
-  // ddinstagram / direct fallback
   if (scMatch) {
     const ddRes = await ctx.fetchText(`https://d.ddinstagram.com/p/${scMatch[1]}/`);
     const ddParsed = parseInstagramHtml(ddRes.body, url);
     if (ddParsed) return ddParsed;
   }
 
-  return buildErrorResult(url, 'Instagram media requires cookies or Cloak-Waguri session', { platform: 'Instagram', platformKey: 'instagram' });
+  return buildErrorResult(url, 'Instagram media requires cookies or Cloak-Waguri session', {
+    platform: 'Instagram',
+    platformKey: 'instagram',
+    needsCookies: true,
+    engineFallback: 'gallery-dl'
+  });
 }

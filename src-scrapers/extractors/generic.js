@@ -1,7 +1,42 @@
-import { buildErrorResult, buildMediaResult, decodeHtmlEntities, parseUrlHost } from '../core/normalize.js';
+import { buildErrorResult, buildMediaResult, decodeHtmlEntities, extractBalancedJson, parseUrlHost } from '../core/normalize.js';
 import { isWafChallenge } from '../core/httpClient.js';
 
 const DIRECT_EXT_RE = /\.(mp4|webm|mov|m4v|mkv|mp3|m4a|flac|wav|ogg|opus|m3u8|mpd|jpg|jpeg|png|webp|gif|pdf)(?:[?#].*)?$/i;
+
+function unescapeGenericUrl(raw) {
+  return decodeHtmlEntities(
+    String(raw || '')
+      .replace(/\\\//g, '/')
+      .replace(/\\u002F/gi, '/')
+      .replace(/\\u0026/gi, '&')
+      .replace(/\\u003D/gi, '=')
+      .trim()
+  );
+}
+
+export function parseHlsMasterVariants(m3u8Text, baseUrl) {
+  const lines = String(m3u8Text || '').split(/\r?\n/);
+  const variants = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line.startsWith('#EXT-X-STREAM-INF:')) continue;
+    const nextLine = (lines[i + 1] || '').trim();
+    if (!nextLine || nextLine.startsWith('#')) continue;
+    const resM = /RESOLUTION=\d+x(\d+)/i.exec(line);
+    const bwM = /BANDWIDTH=(\d+)/i.exec(line);
+    let url = nextLine;
+    try {
+      url = new URL(nextLine, baseUrl).toString();
+    } catch {}
+    variants.push({
+      url,
+      quality: resM ? `${resM[1]}p` : 'HLS',
+      bitrate: bwM ? Number(bwM[1]) : 0
+    });
+  }
+  variants.sort((a, b) => (parseInt(b.quality, 10) || 0) - (parseInt(a.quality, 10) || 0) || b.bitrate - a.bitrate);
+  return variants;
+}
 
 export function parseGenericHtml(html, sourceUrl) {
   const host = parseUrlHost(sourceUrl) || 'web';
@@ -9,8 +44,8 @@ export function parseGenericHtml(html, sourceUrl) {
   const items = [];
   const seen = new Set();
 
-  const addFormat = (rawUrl, kind, label) => {
-    const u = decodeHtmlEntities(String(rawUrl || '').replace(/\\\//g, '/').trim());
+  const addFormat = (rawUrl, kind, label, qualityHint = '') => {
+    const u = unescapeGenericUrl(rawUrl);
     if (!u || (!u.startsWith('http://') && !u.startsWith('https://')) || seen.has(u)) return;
     seen.add(u);
     const extMatch = /\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(u);
@@ -24,7 +59,7 @@ export function parseGenericHtml(html, sourceUrl) {
       id: `gen_${formats.length}`,
       label: label || `${ext.toUpperCase()} Stream`,
       ext,
-      quality: isHls ? 'HLS' : 'Direct',
+      quality: qualityHint || (isHls ? 'HLS' : 'Direct'),
       url: u,
       hasVideo: isVid,
       hasAudio: isVid || isAud,
@@ -33,43 +68,73 @@ export function parseGenericHtml(html, sourceUrl) {
     });
   };
 
-  // 1. JSON-LD VideoObject / AudioObject / ImageObject
-  for (const m of html.matchAll(/<script[^>]+type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)) {
+  // 1. JSON-LD VideoObject / AudioObject / ImageObject (with escaped JSON fallback)
+  for (const m of html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
     try {
       const obj = JSON.parse(m[1]);
       const list = Array.isArray(obj) ? obj : [obj];
       for (const entry of list) {
         if (entry?.contentUrl) addFormat(entry.contentUrl, entry['@type'] === 'AudioObject' ? 'audio' : 'video', 'JSON-LD Media');
       }
-    } catch {}
+    } catch {
+      const cu = /"contentUrl"\s*:\s*"([^"]+)"/.exec(m[1]);
+      if (cu) addFormat(cu[1], 'video', 'JSON-LD Media');
+    }
   }
 
-  // 2. OpenGraph video / audio tags
-  for (const m of html.matchAll(/<meta\s+(?:property|name)="og:video(?::url|:secure_url)?"\s+content="([^"]+)"/gi)) {
+  // 2. flashvars / window.initials / kt_player inline configs
+  const flashvars =
+    extractBalancedJson(html, /(?:var\s+|window\.)?flashvars(?:_[a-zA-Z0-9_]+)?\s*=\s*/) ||
+    extractBalancedJson(html, /window\.initials\s*=\s*/);
+  if (flashvars && typeof flashvars === 'object') {
+    const stack = [flashvars];
+    while (stack.length) {
+      const cur = stack.pop();
+      if (!cur || typeof cur !== 'object') continue;
+      for (const [k, v] of Object.entries(cur)) {
+        if (typeof v === 'string' && /^https?(?::\\\/\\\/|:\/\/)/i.test(v)) {
+          const cleaned = unescapeGenericUrl(v);
+          if (/\.(?:m3u8|mpd|mp4|webm|mp3|m4a)(?:[?#]|$)/i.test(cleaned)) {
+            const q = /(\d{3,4}p?)/i.exec(k)?.[1] || '';
+            addFormat(cleaned, /\.(mp3|m4a)/i.test(cleaned) ? 'audio' : 'video', q ? `Player (${q})` : 'Player Stream', q);
+          }
+        } else if (v && typeof v === 'object') {
+          stack.push(v);
+        }
+      }
+    }
+  }
+
+  for (const m of html.matchAll(/(?:video_url|video_alt_url\d*|hls_url)\s*[:=]\s*['"](https?:\/\/[^'"]+)['"]/gi)) {
+    addFormat(m[1], 'video', m[1].includes('.m3u8') ? 'HLS Stream (.m3u8)' : 'Player MP4');
+  }
+
+  // 3. OpenGraph video / audio tags
+  for (const m of html.matchAll(/<meta\s+(?:property|name)=["']og:video(?::url|:secure_url)?["']\s+content=["']([^"']+)["']/gi)) {
     addFormat(m[1], 'video', 'OpenGraph Video');
   }
-  for (const m of html.matchAll(/<meta\s+(?:property|name)="og:audio(?::url)?"\s+content="([^"]+)"/gi)) {
+  for (const m of html.matchAll(/<meta\s+(?:property|name)=["']og:audio(?::url)?["']\s+content=["']([^"']+)["']/gi)) {
     addFormat(m[1], 'audio', 'OpenGraph Audio');
   }
 
-  // 3. HTML5 <video>, <audio>, <source> tags
-  for (const m of html.matchAll(/<(?:video|source)[^>]+src="([^"]+)"/gi)) {
+  // 4. HTML5 <video>, <audio>, <source> tags (single/double quotes + data-src)
+  for (const m of html.matchAll(/<(?:video|source)[^>]+(?:src|data-src)=["']([^"']+)["']/gi)) {
     addFormat(m[1], 'video', 'HTML5 Video');
   }
-  for (const m of html.matchAll(/<audio[^>]+src="([^"]+)"/gi)) {
+  for (const m of html.matchAll(/<audio[^>]+(?:src|data-src)=["']([^"']+)["']/gi)) {
     addFormat(m[1], 'audio', 'HTML5 Audio');
   }
 
-  // 4. Inline stream URL scan (.m3u8, .mpd, .mp4, .mp3)
-  for (const m of html.matchAll(/https?:\/\/[^"'\s<>\\]+\.(?:m3u8|mpd|mp4|webm|mp3|m4a)(?:\?[^"'\s<>\\]*)?/gi)) {
-    const u = m[0];
+  // 5. Inline stream URL scan (.m3u8, .mpd, .mp4, .mp3) including escaped slashes
+  for (const m of html.matchAll(/https?(?::\\\/\\\/|:\/\/)(?:[^"'\s<>\\]|\\\/)+\.(?:m3u8|mpd|mp4|webm|mp3|m4a)(?:\?(?:[^"'\s<>\\]|\\u0026|\\\/)*)?/gi)) {
+    const u = unescapeGenericUrl(m[0]);
     const kind = /\.(mp3|m4a)/i.test(u) ? 'audio' : 'video';
     addFormat(u, kind, u.includes('.m3u8') ? 'HLS Stream (.m3u8)' : 'Discovered Stream');
     if (formats.length >= 12) break;
   }
 
-  // 5. Fallback OpenGraph Image if no video/audio found
-  const ogImg = /<meta\s+(?:property|name)="og:image"\s+content="([^"]+)"/i.exec(html);
+  // 6. Fallback OpenGraph Image if no video/audio found
+  const ogImg = /<meta\s+(?:property|name)=["']og:image["']\s+content=["']([^"']+)["']/i.exec(html);
   if (!formats.length && ogImg) {
     addFormat(ogImg[1], 'image', 'OpenGraph Image');
   }
@@ -110,7 +175,8 @@ export async function extractGeneric(url, ctx) {
     });
   }
 
-  let res = await ctx.fetchText(url, { headers: { Cookie: ctx.cookies || '' } });
+  const cookieHeader = ctx.getCookiesForUrl ? ctx.getCookiesForUrl(url) : (ctx.cookieHeader || ctx.cookies || '');
+  let res = await ctx.fetchText(url, { headers: cookieHeader ? { Cookie: cookieHeader } : {} });
   let parsed = parseGenericHtml(res.body, url);
 
   if ((!parsed || isWafChallenge(res.status, res.headers, res.body)) && ctx.waguri) {
@@ -124,6 +190,36 @@ export async function extractGeneric(url, ctx) {
     }
   }
 
+  // Expand master HLS playlist variants if first format is a .m3u8 and we have a single stream
+  if (parsed && parsed.formats.length === 1 && parsed.formats[0].isHls && typeof ctx.fetchText === 'function') {
+    try {
+      const hlsRes = await ctx.fetchText(parsed.formats[0].url, { timeoutMs: 6000 });
+      if (hlsRes.ok && hlsRes.body && hlsRes.body.includes('#EXT-X-STREAM-INF')) {
+        const variants = parseHlsMasterVariants(hlsRes.body, parsed.formats[0].url);
+        for (const v of variants.slice(0, 4)) {
+          if (!parsed.formats.some((f) => f.url === v.url)) {
+            parsed.formats.push({
+              id: `gen_hls_${parsed.formats.length}`,
+              label: `HLS ${v.quality} (.m3u8)`,
+              ext: 'm3u8',
+              quality: v.quality,
+              bitrate: v.bitrate,
+              url: v.url,
+              hasVideo: true,
+              hasAudio: true,
+              isHls: true
+            });
+          }
+        }
+      }
+    } catch {}
+  }
+
   if (parsed) return parsed;
-  return buildErrorResult(url, 'No direct stream found; try Media Sniffer or Companion Server', { platform: parseUrlHost(url) || 'Web', platformKey: 'generic' });
+  return buildErrorResult(url, 'No direct stream found; try Auto-Grabber or Native Engine', {
+    platform: parseUrlHost(url) || 'Web',
+    platformKey: 'generic',
+    needsCookies: Boolean(isWafChallenge(res.status, res.headers, res.body)),
+    engineFallback: 'yt-dlp'
+  });
 }

@@ -50,12 +50,25 @@ except ImportError:
         return str(value)
 
 
-VERSION = "0.1.0-alpha.1"
-DEFAULT_PORT = 9090
-VALID_MODES = ("local", "cable", "lan", "cloudflare", "hybrid")
-
 COMPANION_DIR = Path(__file__).resolve().parent
 REPO_ROOT = COMPANION_DIR.parent
+
+
+def _load_package_version() -> str:
+    pkg_file = REPO_ROOT / "package.json"
+    if pkg_file.is_file():
+        try:
+            ver = json.loads(pkg_file.read_text(encoding="utf-8")).get("version")
+            if isinstance(ver, str) and ver.strip():
+                return ver.strip()
+        except Exception:
+            pass
+    return "0.3.0"
+
+
+VERSION = _load_package_version()
+DEFAULT_PORT = 9090
+VALID_MODES = ("local", "cable", "lan", "cloudflare", "hybrid")
 DATA_DIR = Path(os.environ.get("VEXZHA_DATA_DIR") or (Path.home() / ".vexzha"))
 LOGS_DIR = DATA_DIR / "logs"
 CONFIG_FILE = DATA_DIR / "hub-config.json"

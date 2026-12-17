@@ -1,21 +1,22 @@
-/* Native <dialog closedby="any"> Bottom Sheets & Top-Layer Entry/Exit Transitions */
+/* Native <dialog closedby="any"> Bottom Sheets & Unified Media Player */
 dialog.vx-sheet {
   margin: auto 0 0 0;
   inset-inline: 0;
   inline-size: 100%;
-  max-inline-size: 460px;
-  max-block-size: calc(88dvh - var(--vx-safe-top, env(safe-area-inset-top, 0px)));
+  max-inline-size: 560px;
+  max-block-size: calc(88dvh - var(--vx-safe-top, env(safe-area-inset-top, 0px)) - var(--kb-h, 0px));
   margin-inline: auto;
+  margin-block-end: var(--kb-h, 0px);
   padding: 0;
   border: 1px solid var(--border-hairline);
   border-block-end: none;
-  border-radius: var(--r-xl) var(--r-xl) 0 0;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
   background: var(--surface-tray);
   color: var(--ink-primary);
   display: flex;
   flex-direction: column;
   opacity: 0;
-  transform: translateY(28px);
+  transform: translateY(24px);
   transition-property: opacity, transform, display, overlay;
   transition-duration: var(--dur-mid);
   transition-timing-function: var(--ease-spring);
@@ -34,7 +35,7 @@ dialog.vx-sheet[open]:where(:not([data-closing])) {
 @starting-style {
   dialog.vx-sheet[open]:where(:not([data-closing])) {
     opacity: 0;
-    transform: translateY(28px);
+    transform: translateY(24px);
   }
 }
 
@@ -56,12 +57,23 @@ dialog.vx-sheet[open]:where(:not([data-closing]))::backdrop {
 }
 
 .sheet-handle {
+  inline-size: 44px;
+  block-size: 20px;
+  margin: 4px auto 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: grab;
+  touch-action: none;
+}
+
+.sheet-handle::before {
+  content: "";
   inline-size: 36px;
   block-size: 4px;
   border-radius: var(--r-pill);
   background: var(--border-strong);
-  margin: 10px auto 4px;
-  flex-shrink: 0;
 }
 
 .sheet-head {
@@ -69,25 +81,24 @@ dialog.vx-sheet[open]:where(:not([data-closing]))::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
-  padding: var(--sp-3) var(--sp-4);
+  padding: var(--sp-2) var(--sp-4) var(--sp-3);
   border-block-end: 1px solid var(--border-hairline);
 }
 
 .sheet-title {
-  font-size: 1.05rem;
+  font-size: 1.02rem;
   font-weight: 700;
   letter-spacing: -0.02em;
 }
 
 .sheet-body {
   padding: var(--sp-4);
-  padding-block-start: var(--sp-5);
-  padding-block-end: calc(var(--sp-6) + var(--vx-safe-bottom, env(safe-area-inset-bottom, 0px)));
+  padding-block-end: max(calc(var(--sp-5) + var(--vx-safe-bottom, env(safe-area-inset-bottom, 0px))), var(--kb-h, 0px));
   overflow-y: auto;
   max-block-size: calc(74dvh - var(--vx-safe-bottom, env(safe-area-inset-bottom, 0px)));
 }
 
-/* Fullscreen Gesture Media Player (Hosted inside root DOM to avoid Dialog inset clipping) */
+/* Fullscreen Unified Media Player */
 .vx-player {
   position: fixed;
   inset: 0;
@@ -110,10 +121,9 @@ dialog.vx-sheet[open]:where(:not([data-closing]))::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
-  padding: var(--sp-3) var(--sp-4);
+  padding: var(--sp-2) var(--sp-4);
   border-block-end: 1px solid var(--border-hairline);
-  background: var(--surface-glass);
-  backdrop-filter: blur(16px);
+  background: var(--surface-tray);
 }
 
 .player-stage {
@@ -127,6 +137,16 @@ dialog.vx-sheet[open]:where(:not([data-closing]))::backdrop {
   touch-action: pan-y;
 }
 
+.player-media-slot {
+  inline-size: 100%;
+  block-size: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform var(--dur-mid) var(--ease-spring);
+  transform-origin: center center;
+}
+
 .player-stage video,
 .player-stage img {
   max-inline-size: 100%;
@@ -138,13 +158,14 @@ dialog.vx-sheet[open]:where(:not([data-closing]))::backdrop {
   position: absolute;
   inset-block-start: 50%;
   transform: translateY(-50%);
-  padding: 10px 14px;
-  border-radius: var(--r-pill);
+  padding: 8px 14px;
+  border-radius: var(--r-md);
   background: var(--surface-glass);
   border: 1px solid var(--border-hairline);
   font-size: 0.82rem;
   font-weight: 700;
   pointer-events: none;
+  z-index: 4;
 }
 
 .seek-ripple--left { inset-inline-start: 20px; }
@@ -159,29 +180,44 @@ dialog.vx-sheet[open]:where(:not([data-closing]))::backdrop {
   gap: var(--sp-3);
 }
 
+.player-scrub-row[hidden] {
+  display: none;
+}
+
 .player-scrubber {
   inline-size: 100%;
   accent-color: var(--accent-primary);
 }
 
 .player-controls {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
 .player-ctrl-btn {
-  display: flex;
-  flex-direction: column;
+  flex: 1 1 72px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 4px;
   min-block-size: 44px;
+  padding-inline: 10px;
   border-radius: var(--r-sm);
   border: 1px solid var(--border-hairline);
   background: var(--surface-well);
   color: var(--ink-primary);
-  font-size: 0.72rem;
+  font-size: 0.76rem;
   font-weight: 600;
   cursor: pointer;
+}
+
+.player-ctrl-btn[hidden] {
+  display: none;
+}
+
+.player-ctrl-btn--primary {
+  background: var(--accent-primary);
+  color: var(--accent-fg);
+  border-color: transparent;
 }

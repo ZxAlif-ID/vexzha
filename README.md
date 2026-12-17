@@ -4,13 +4,13 @@
 
 <h1 align="center">Vexzha</h1>
 <p align="center">
-  <strong>Clean-room Sub-5 MB Android APK &amp; iOS IPA universal media downloader, Origin Lens, Live WebView Sniffer, and 15 on-device studio labs.</strong>
+  <strong>Universal Android Overpower APK &amp; iOS IPA media downloader, Origin Lens, Live WebView Sniffer, and 15 on-device studio labs.</strong>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-111110?style=flat-square" alt="Apache-2.0 License"></a>
-  <img src="https://img.shields.io/badge/Platforms-72%2B%20Native-E84C22?style=flat-square" alt="72+ Platforms">
-  <img src="https://img.shields.io/badge/Android%20APK-%3C%205%20MB-1F6E4A?style=flat-square" alt="Sub-5MB Android APK">
+  <img src="https://img.shields.io/badge/Platforms-60%2B%20Native-E84C22?style=flat-square" alt="60+ Platforms">
+  <img src="https://img.shields.io/badge/Android%20APK-Universal%20%E2%89%A4150%20MB-1F6E4A?style=flat-square" alt="Universal Android APK">
   <img src="https://img.shields.io/badge/iOS-Unsigned%20IPA-214EC4?style=flat-square" alt="iOS IPA">
 </p>
 
@@ -26,9 +26,9 @@
 
 ## Key Capabilities
 
-- **On-Device Universal Extraction (72+ Platforms + Universal Live Sniffer):**
+- **On-Device Universal Extraction (60+ Public Platforms + Universal Live Sniffer):**
   - Runs directly on Android (`OkHttp 4.12 + hybrid CookieJar`) and iOS (`URLSession / CapacitorHttp`) with zero central relay server.
-  - Dedicated parsers for **YouTube InnerTube + Community Posts** (`/post/`, polls, original-res `=s0` PNG/JPG carousels), **TikTok** (no-watermark + `/photo/`), **Instagram**, **X / Twitter**, **Pixiv** (incl. Ugoira), **Bilibili** (`?p=` + Referer headers), **SoundCloud** (dynamic JS `client_id`), **Twitch Clips (GQL)**, **Kick**, **Bluesky (ATProto)**, **Telegram (`t.me/s/`)**, **Reddit (DASH &amp; Galleries)**, **Mastodon &amp; Misskey**, **Gelbooru / Konachan / Yande.re / Danbooru / Safebooru / e621 / Wallhaven / Imgur / MangaDex / ArtStation**, **Pixeldrain / Gofile**, **10+ Chinese Cloud Share Decoders**, and gated **18+ Vault** platforms.
+  - Dedicated parsers for **YouTube InnerTube + Community Posts** (`/post/`, polls, original-res `=s0` PNG/JPG carousels), **TikTok** (no-watermark + `/photo/`), **Instagram**, **X / Twitter**, **Pixiv** (incl. Ugoira), **Bilibili** (`?p=` + Referer headers), **SoundCloud** (dynamic JS `client_id`), **Twitch Clips (GQL)**, **Kick**, **Bluesky (ATProto)**, **Telegram (`t.me/s/`)**, **Reddit (DASH &amp; Galleries)**, **Mastodon &amp; Misskey**, **Gelbooru / Konachan / Yande.re / Danbooru / Safebooru / Wallhaven / Imgur / MangaDex / ArtStation**, **Pixeldrain / Gofile**, and **10+ Chinese Cloud Share Decoders**.
 - **Origin Lens (Reverse Media Source Finder):**
   - Compute 0ms local MD5 hashes, inspect EXIF/GPS/C2PA Content Credentials, match Booru &amp; anime scenes (`trace.moe`), and launch multi-engine visual searches (`Google Lens`, `Yandex`, `SauceNAO`, `Ascii2D`, `IQDB`, `TinEye`) with 1-tap original extraction.
 - **Live In-App WebView Sniffer:**
@@ -48,7 +48,7 @@
 ## Architecture &amp; Privacy
 
 - **Zero Central Backend:** Your links, cookies, media files, and history never touch any developer server. See [PRIVACY.md](PRIVACY.md).
-- **Sub-5 MB Engineering:** Pure-JS core + WebView Capacitor bridge + built-in Android (`OkHttp`, `MediaExtractor`, `MediaMuxer`, `PdfRenderer`, XML vector branding) and iOS (`WebKit`, `Photos`, `PDFKit`, `ImageIO`) APIs — keeping the universal APK consistently under **5.00 MB**.
+- **Dual-Track Packaging:** Pure-JS core + WebView Capacitor bridge + native Android (`OkHttp`, `MediaExtractor`, `MediaMuxer`, `PdfRenderer`, bundled `yt-dlp`/`FFmpeg`/`aria2c` <= **150.00 MB** Universal APK) and iOS Lite (<= **15.00 MB** IPA with `WebKit`, `Photos`, `PDFKit`, `ImageIO`).
 - **Optional Sidecar Mode:** Optionally link a self-hosted `Cloak-Waguri` or Python `companion/` endpoint in **Settings** when desktop WAF/FFmpeg acceleration is desired.
 
 ---
@@ -65,7 +65,7 @@ npx cap sync android
 npx cap sync ios
 ```
 
-Dual-platform release builds run via [GitHub Actions](.github/workflows/ci.yml) (`ubuntu-latest` for universal R8 Android APK `< 5 MB` and `macos-latest` for unsigned iOS `.ipa`).
+Dual-platform release builds run via [GitHub Actions](.github/workflows/ci.yml) (`ubuntu-latest` for Universal Android APK `<= 150 MB` and `macos-latest` for unsigned iOS `.ipa`).
 
 ---
 

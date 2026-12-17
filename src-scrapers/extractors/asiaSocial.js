@@ -1,7 +1,96 @@
-import { buildErrorResult, buildMediaResult, decodeHtmlEntities, extractBalancedJson } from '../core/normalize.js';
+import { buildErrorResult, buildMediaResult, buildProfileFeedResult, decodeHtmlEntities, extractBalancedJson, parseDurationSeconds } from '../core/normalize.js';
+
+export function isBilibiliProfileUrl(url) {
+  return /space\.bilibili\.com\/\d+/i.test(String(url || ''));
+}
+
+export async function extractBilibiliProfile(url, opts = {}, ctx = {}) {
+  const m = /space\.bilibili\.com\/(\d+)/i.exec(url);
+  if (!m) return buildErrorResult(url, 'Invalid Bilibili space URL', { platform: 'Bilibili', platformKey: 'bilibili' });
+  const mid = m[1];
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const biliHeaders = {
+    Referer: `https://space.bilibili.com/${mid}/`,
+    Origin: 'https://space.bilibili.com'
+  };
+
+  const [arcRes, accRes] = await Promise.all([
+    ctx.fetchJson(`https://api.bilibili.com/x/space/wbi/arc/search?mid=${mid}&ps=${pageSize}&pn=${page}`, { headers: biliHeaders }),
+    ctx.fetchJson(`https://api.bilibili.com/x/space/acc/info?mid=${mid}`, { headers: biliHeaders })
+  ]);
+
+  let vlist = arcRes.data?.data?.list?.vlist;
+  let totalCount = Number(arcRes.data?.data?.page?.count) || 0;
+  if (!Array.isArray(vlist)) {
+    const legacy = await ctx.fetchJson(`https://api.bilibili.com/x/space/arc/search?mid=${mid}&ps=${pageSize}&pn=${page}`, { headers: biliHeaders });
+    vlist = legacy.data?.data?.list?.vlist;
+    totalCount = Number(legacy.data?.data?.page?.count) || totalCount;
+  }
+
+  if (!Array.isArray(vlist)) {
+    return buildProfileFeedResult({
+      engine: 'bilibili_space_gated',
+      platform: 'Bilibili',
+      platformKey: 'bilibili',
+      url,
+      title: `Bilibili Space ${mid}`,
+      handle: `uid:${mid}`,
+      page,
+      pageSize,
+      hasMore: false,
+      nextCursor: null,
+      items: [],
+      needsCookies: true,
+      engineFallback: 'yt-dlp',
+      warnings: ['Bilibili space API gated; sign in via Cookie Profile or use Native Engine.']
+    });
+  }
+
+  const acc = accRes.data?.data || {};
+  const items = vlist.slice(0, pageSize).map((v, idx) => ({
+    id: String(v.bvid || v.aid || idx),
+    url: `https://www.bilibili.com/video/${v.bvid || `av${v.aid}`}`,
+    title: v.title || 'Bilibili Video',
+    thumbnail: String(v.pic || '').replace(/^http:/, 'https:'),
+    duration: parseDurationSeconds(v.length),
+    mediaType: 'video',
+    downloadUrl: '',
+    stats: {
+      views: Number(v.play) || 0,
+      comments: Number(v.comment) || 0
+    }
+  }));
+
+  const hasMore = totalCount ? (page * pageSize < totalCount) : (vlist.length >= pageSize);
+  return buildProfileFeedResult({
+    engine: 'bilibili_space_feed',
+    platform: 'Bilibili',
+    platformKey: 'bilibili',
+    url: `https://space.bilibili.com/${mid}`,
+    title: acc.name || vlist[0]?.author || `Bilibili #${mid}`,
+    author: acc.name || vlist[0]?.author || '',
+    handle: `uid:${mid}`,
+    avatar: String(acc.face || '').replace(/^http:/, 'https:'),
+    bio: acc.sign || '',
+    stats: { posts: totalCount || items.length },
+    page,
+    pageSize,
+    hasMore,
+    nextCursor: hasMore ? String(page + 1) : null,
+    items
+  });
+}
 
 export async function extractBilibili(url, ctx) {
+  if (isBilibiliProfileUrl(url)) {
+    return extractBilibiliProfile(url, { page: 1, pageSize: 8 }, ctx);
+  }
   const target = url.includes('b23.tv') ? await ctx.resolveRedirects(url) : url;
+  if (isBilibiliProfileUrl(target)) {
+    return extractBilibiliProfile(target, { page: 1, pageSize: 8 }, ctx);
+  }
+
   const partM = /[?&]p=(\d+)/.exec(target);
   const partIndex = partM ? Number(partM[1]) : 1;
   const bvM = /(BV[0-9A-Za-z]+)/.exec(target);
@@ -81,7 +170,82 @@ export async function extractBilibili(url, ctx) {
   });
 }
 
+export function isPixivProfileUrl(url) {
+  return /pixiv\.net\/(?:[a-z]{2}\/)?users\/\d+/i.test(String(url || ''));
+}
+
+export async function extractPixivProfile(url, opts = {}, ctx = {}) {
+  const m = /users\/(\d+)/.exec(url);
+  if (!m) return buildErrorResult(url, 'Invalid Pixiv user URL', { platform: 'Pixiv', platformKey: 'pixiv' });
+  const uid = m[1];
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const offset = opts.cursor ? Math.max(0, Number(opts.cursor) || 0) : (page - 1) * pageSize;
+  const pixHeaders = { Referer: 'https://www.pixiv.net/' };
+
+  const [userRes, allRes] = await Promise.all([
+    ctx.fetchJson(`https://www.pixiv.net/ajax/user/${uid}?full=1`, { headers: pixHeaders }),
+    ctx.fetchJson(`https://www.pixiv.net/ajax/user/${uid}/profile/all`, { headers: pixHeaders })
+  ]);
+
+  const user = userRes.data?.body;
+  const illustMap = allRes.data?.body?.illusts || {};
+  const ids = Object.keys(illustMap).sort((a, b) => Number(b) - Number(a));
+  if (!user && !ids.length) {
+    return buildProfileFeedResult({
+      engine: 'pixiv_profile_gated',
+      platform: 'Pixiv',
+      platformKey: 'pixiv',
+      url,
+      title: `Pixiv User #${uid}`,
+      handle: `uid:${uid}`,
+      page,
+      pageSize,
+      hasMore: false,
+      nextCursor: null,
+      items: [],
+      needsCookies: true,
+      engineFallback: 'gallery-dl',
+      warnings: ['Pixiv artist works require login cookies or gallery-dl.']
+    });
+  }
+
+  const slicedIds = ids.slice(offset, offset + pageSize);
+  const items = slicedIds.map((id) => ({
+    id: String(id),
+    url: `https://www.pixiv.net/artworks/${id}`,
+    title: `Pixiv #${id}`,
+    thumbnail: '',
+    duration: 0,
+    mediaType: 'image',
+    downloadUrl: '',
+    stats: {}
+  }));
+  const hasMore = offset + pageSize < ids.length;
+  return buildProfileFeedResult({
+    engine: 'pixiv_profile_ajax',
+    platform: 'Pixiv',
+    platformKey: 'pixiv',
+    url: `https://www.pixiv.net/users/${uid}`,
+    title: user?.name || `Pixiv #${uid}`,
+    author: user?.name || '',
+    handle: `uid:${uid}`,
+    avatar: user?.imageBig || user?.image || '',
+    bio: user?.comment || '',
+    stats: { following: Number(user?.following) || 0, posts: ids.length },
+    page,
+    pageSize,
+    hasMore,
+    nextCursor: hasMore ? String(offset + pageSize) : null,
+    items,
+    needsCookies: items.length === 0
+  });
+}
+
 export async function extractPixiv(url, ctx) {
+  if (isPixivProfileUrl(url)) {
+    return extractPixivProfile(url, { page: 1, pageSize: 8 }, ctx);
+  }
   const m = /artworks\/(\d+)/.exec(url);
   if (!m) return buildErrorResult(url, 'Unsupported Pixiv URL (expect /artworks/<id>)', { platform: 'Pixiv', platformKey: 'pixiv' });
   const id = m[1];
@@ -155,8 +319,79 @@ export async function extractPixiv(url, ctx) {
   });
 }
 
+export function isRedNoteProfileUrl(url) {
+  return /(?:xiaohongshu\.com|rednote\.com)\/user\/profile\/[^/?#]+/i.test(String(url || ''));
+}
+
+export async function extractRedNoteProfile(url, opts = {}, ctx = {}) {
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const offset = opts.cursor ? Math.max(0, Number(opts.cursor) || 0) : (page - 1) * pageSize;
+
+  const res = await ctx.fetchText(url);
+  const state = extractBalancedJson(res.body, /window\.__INITIAL_STATE__\s*=\s*/);
+  const userInfo = state?.user?.userPageData?.basicInfo;
+  const notes = state?.user?.notes?.[0] || [];
+  if (userInfo || notes.length) {
+    const mapped = notes.map((n, idx) => {
+      const card = n?.noteCard || n || {};
+      const nid = n?.id || card.noteId || idx;
+      return {
+        id: String(nid),
+        url: `https://www.xiaohongshu.com/explore/${nid}`,
+        title: card.displayTitle || card.title || `RedNote #${nid}`,
+        thumbnail: card.cover?.urlDefault || card.cover?.url || '',
+        duration: 0,
+        mediaType: card.type === 'video' ? 'video' : 'image',
+        downloadUrl: '',
+        stats: { likes: Number(card.interactInfo?.likedCount) || 0 }
+      };
+    });
+    const sliced = mapped.slice(offset, offset + pageSize);
+    const hasMore = offset + pageSize < mapped.length;
+    return buildProfileFeedResult({
+      engine: 'rednote_profile_ssr',
+      platform: 'RedNote',
+      platformKey: 'rednote',
+      url,
+      title: userInfo?.nickname || 'RedNote Creator',
+      author: userInfo?.nickname || '',
+      handle: userInfo?.redId ? `@${userInfo.redId}` : '',
+      avatar: userInfo?.images || '',
+      bio: userInfo?.desc || '',
+      stats: { posts: mapped.length },
+      page,
+      pageSize,
+      hasMore,
+      nextCursor: hasMore ? String(offset + pageSize) : null,
+      items: sliced,
+      needsCookies: sliced.length === 0,
+      engineFallback: 'yt-dlp'
+    });
+  }
+
+  return buildProfileFeedResult({
+    engine: 'rednote_profile_gated',
+    platform: 'RedNote',
+    platformKey: 'rednote',
+    url,
+    title: 'RedNote Profile',
+    page,
+    pageSize,
+    hasMore: false,
+    nextCursor: null,
+    items: [],
+    needsCookies: true,
+    engineFallback: 'yt-dlp',
+    warnings: ['RedNote creator feed requires Cookie Profile login or Native Engine.']
+  });
+}
+
 export async function extractRedNote(url, ctx) {
   const target = url.includes('xhslink.') ? await ctx.resolveRedirects(url) : url;
+  if (isRedNoteProfileUrl(target)) {
+    return extractRedNoteProfile(target, { page: 1, pageSize: 8 }, ctx);
+  }
   const res = await ctx.fetchText(target);
   const state = extractBalancedJson(res.body, /window\.__INITIAL_STATE__\s*=\s*/);
   const noteMap = state?.note?.noteDetailMap;
@@ -177,7 +412,7 @@ export async function extractRedNote(url, ctx) {
     }
   }
   if (!formats.length) {
-    return buildErrorResult(target, 'RedNote media unavailable or requires xsec_token / Live Sniffer', { platform: 'RedNote', platformKey: 'rednote' });
+    return buildErrorResult(target, 'RedNote media unavailable or requires xsec_token / Live Sniffer', { platform: 'RedNote', platformKey: 'rednote', needsCookies: true });
   }
   return buildMediaResult({
     engine: 'rednote_ssr',
@@ -194,8 +429,36 @@ export async function extractRedNote(url, ctx) {
   });
 }
 
+export function isDouyinProfileUrl(url) {
+  return /douyin\.com\/user\/[^/?#]+/i.test(String(url || ''));
+}
+
+export async function extractDouyinProfile(url, opts = {}, ctx = {}) {
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  return buildProfileFeedResult({
+    engine: 'douyin_profile_gated',
+    platform: 'Douyin',
+    platformKey: 'douyin',
+    url,
+    title: 'Douyin Creator',
+    page,
+    pageSize,
+    hasMore: false,
+    nextCursor: null,
+    items: [],
+    needsCookies: true,
+    engineFallback: 'yt-dlp',
+    warnings: ['Douyin profile feed requires Cookie Profile login or Native Engine.']
+  });
+}
+
 export async function extractDouyinWeibo(url, ctx, key) {
   const target = url.includes('v.douyin.com') ? await ctx.resolveRedirects(url) : url;
+
+  if (key === 'douyin' && isDouyinProfileUrl(target)) {
+    return extractDouyinProfile(target, { page: 1, pageSize: 8 }, ctx);
+  }
 
   if (key === 'weibo') {
     const m = /statuses\/(\d+)|detail\/(\d+)|\/(\d{10,})/.exec(target);
@@ -274,5 +537,5 @@ export async function extractDouyinWeibo(url, ctx, key) {
     }
   }
 
-  return buildErrorResult(target, `${key} requires Live Sniffer or Companion bypass`, { platform: key, platformKey: key });
+  return buildErrorResult(target, `${key} requires Live Sniffer or Companion bypass`, { platform: key, platformKey: key, needsCookies: true });
 }

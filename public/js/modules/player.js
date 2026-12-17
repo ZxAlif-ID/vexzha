@@ -1,5 +1,5 @@
 import { escapeHtml } from '../utils/filename.js';
-import { attachImageFallback, saveBytesToDevice } from '../bridge/nativeBridge.js';
+import { attachImageFallback, openSavedFile, saveBytesToDevice, shareSavedFile } from '../bridge/nativeBridge.js';
 
 function fmtTime(sec) {
   if (!Number.isFinite(sec) || sec <= 0) return '00:00';
@@ -15,24 +15,27 @@ export function createPlayerController({ onFindOrigin, toast }) {
   const badgeEl = document.getElementById('vp-badge');
   const stage = document.getElementById('vp-stage');
   const slot = document.getElementById('vp-media-slot');
+  const scrubRow = document.getElementById('vp-scrub-row');
   const scrub = document.getElementById('vp-scrub');
   const curEl = document.getElementById('vp-time-cur');
   const durEl = document.getElementById('vp-time-dur');
   const rippleL = document.getElementById('vp-ripple-l');
   const rippleR = document.getElementById('vp-ripple-r');
 
+  const btnPlay = document.getElementById('vp-play');
   const btnMute = document.getElementById('vp-mute');
   const btnSpeed = document.getElementById('vp-speed');
   const btnLoop = document.getElementById('vp-loop');
   const btnRotate = document.getElementById('vp-rotate');
   const btnFrame = document.getElementById('vp-frame');
   const btnLens = document.getElementById('vp-lens');
+  const btnShare = document.getElementById('vp-share');
 
   let activeItem = null;
   let activeMedia = null;
   let speedIdx = 1;
   const SPEEDS = [0.75, 1.0, 1.25, 1.5, 2.0];
-  let rotated = false;
+  let rotationDeg = 0;
   let holdTimer = null;
   let lastTap = 0;
 
@@ -41,22 +44,59 @@ export function createPlayerController({ onFindOrigin, toast }) {
     setTimeout(() => { el.hidden = true; }, 420);
   }
 
+  function applyRotationTransform() {
+    if (!rotationDeg) {
+      slot.style.transform = '';
+      return;
+    }
+    if (rotationDeg === 90 || rotationDeg === 270) {
+      const rect = stage.getBoundingClientRect();
+      const child = slot.querySelector('img, video');
+      const cw = child?.getBoundingClientRect().width || rect.width;
+      const ch = child?.getBoundingClientRect().height || rect.height;
+      let scale = 1;
+      if (rect.width > 0 && rect.height > 0 && cw > 0 && ch > 0) {
+        scale = Math.min(rect.width / ch, rect.height / cw);
+        scale = Math.max(0.45, Math.min(1.4, scale));
+      }
+      slot.style.transform = `rotate(${rotationDeg}deg) scale(${scale.toFixed(3)})`;
+    } else {
+      slot.style.transform = `rotate(${rotationDeg}deg)`;
+    }
+  }
+
+  function syncPlayLabel() {
+    if (!activeMedia || !btnPlay) return;
+    btnPlay.textContent = activeMedia.paused ? 'Play' : 'Pause';
+  }
+
   function close() {
     if (activeMedia?.pause) activeMedia.pause();
     slot.innerHTML = '';
     activeMedia = null;
     activeItem = null;
     root.hidden = true;
-    rotated = false;
+    rotationDeg = 0;
     speedIdx = 1;
     btnSpeed.textContent = '1.0x';
     btnMute.textContent = 'Mute';
     btnLoop.textContent = 'Loop';
+    slot.style.transform = '';
   }
 
   document.getElementById('vp-back').addEventListener('click', close);
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !root.hidden) close();
+  });
+
+  btnPlay?.addEventListener('click', () => {
+    if (!activeMedia) return;
+    if (activeMedia.paused) {
+      activeMedia.play().catch(() => {});
+    } else {
+      activeMedia.pause();
+    }
+    syncPlayLabel();
   });
 
   scrub.addEventListener('input', () => {
@@ -85,8 +125,8 @@ export function createPlayerController({ onFindOrigin, toast }) {
   });
 
   btnRotate.addEventListener('click', () => {
-    rotated = !rotated;
-    slot.style.transform = rotated ? 'rotate(90deg) scale(1.25)' : '';
+    rotationDeg = (rotationDeg + 90) % 360;
+    applyRotationTransform();
   });
 
   btnFrame.addEventListener('click', async () => {
@@ -110,6 +150,16 @@ export function createPlayerController({ onFindOrigin, toast }) {
     const url = activeItem.url;
     close();
     onFindOrigin?.({ imageUrl: url, filename: activeItem.filename || activeItem.title || '' });
+  });
+
+  btnShare?.addEventListener('click', async () => {
+    if (!activeItem) return;
+    if (activeItem.uri) {
+      const res = await shareSavedFile(activeItem.uri, activeItem.mime || '*/*', activeItem.title || activeItem.filename || 'Media');
+      if (!res?.ok) await openSavedFile(activeItem.uri, activeItem.mime || '*/*');
+    } else if (activeItem.url) {
+      await openSavedFile(activeItem.url, activeItem.mime || '*/*');
+    }
   });
 
   stage.addEventListener('pointerdown', (e) => {
@@ -149,11 +199,33 @@ export function createPlayerController({ onFindOrigin, toast }) {
   stage.addEventListener('pointercancel', endHold);
   stage.addEventListener('pointerleave', endHold);
 
+  function configureHudForType(mediaType) {
+    const isImage = mediaType === 'image';
+    const isVideo = mediaType === 'video';
+    const isAudio = mediaType === 'audio';
+
+    if (scrubRow) scrubRow.hidden = isImage;
+    if (btnPlay) btnPlay.hidden = isImage;
+    btnMute.hidden = isImage;
+    btnSpeed.hidden = isImage;
+    btnLoop.hidden = isImage;
+    btnRotate.hidden = isAudio;
+    btnFrame.hidden = !isVideo;
+    btnLens.hidden = isAudio;
+    if (btnShare) btnShare.hidden = false;
+  }
+
   function open(item) {
     activeItem = item;
+    const cat = item.category === 'video' || item.category === 'audio' ? item.category : 'image';
+    const mediaSrc = item.uri
+      ? (globalThis.Capacitor?.convertFileSrc?.(item.uri) || item.uri)
+      : item.url;
+
     titleEl.textContent = item.title || item.filename || 'Media';
     metaEl.textContent = item.platform || 'Vexzha';
-    badgeEl.textContent = (item.category || 'media').toUpperCase();
+    badgeEl.textContent = cat.toUpperCase();
+    rotationDeg = 0;
     speedIdx = 1;
     btnSpeed.textContent = '1.0x';
     btnMute.textContent = 'Mute';
@@ -163,22 +235,32 @@ export function createPlayerController({ onFindOrigin, toast }) {
     durEl.textContent = '00:00';
     scrub.value = '0';
 
-    if (item.category === 'video') {
-      slot.innerHTML = `<video playsinline controls src="${escapeHtml(item.url)}"></video>`;
+    configureHudForType(cat);
+
+    if (cat === 'video') {
+      slot.innerHTML = `<video playsinline preload="metadata" src="${escapeHtml(mediaSrc)}"></video>`;
       activeMedia = slot.querySelector('video');
-      activeMedia.play().catch(() => {});
-    } else if (item.category === 'audio') {
-      slot.innerHTML = `<div class="stack-md" style="inline-size:88%;text-align:center;"><div class="pill" style="margin-inline:auto;">Audio Playback</div><audio controls src="${escapeHtml(item.url)}" style="inline-size:100%;"></audio></div>`;
+      activeMedia.play().then(syncPlayLabel).catch(syncPlayLabel);
+    } else if (cat === 'audio') {
+      slot.innerHTML = `
+        <div class="stack-md" style="inline-size:88%;text-align:center;">
+          <div class="pill" style="margin-inline:auto;">Audio Playback</div>
+          <strong>${escapeHtml(item.title || item.filename || 'Audio')}</strong>
+          <audio preload="metadata" src="${escapeHtml(mediaSrc)}"></audio>
+        </div>
+      `;
       activeMedia = slot.querySelector('audio');
-      activeMedia.play().catch(() => {});
+      activeMedia.play().then(syncPlayLabel).catch(syncPlayLabel);
     } else {
-      slot.innerHTML = `<img id="vp-preview-img" src="${escapeHtml(item.url)}" alt="${escapeHtml(item.title || 'Preview')}" referrerpolicy="no-referrer" decoding="async">`;
+      slot.innerHTML = `<img id="vp-preview-img" src="${escapeHtml(mediaSrc)}" alt="${escapeHtml(item.title || 'Preview')}" referrerpolicy="no-referrer" decoding="async">`;
       const imgEl = slot.querySelector('#vp-preview-img');
-      if (imgEl) attachImageFallback(imgEl, item.url);
+      if (imgEl) attachImageFallback(imgEl, item.url || mediaSrc, item.sourceUrl || '');
       activeMedia = null;
     }
 
     if (activeMedia) {
+      activeMedia.addEventListener('play', syncPlayLabel);
+      activeMedia.addEventListener('pause', syncPlayLabel);
       activeMedia.addEventListener('loadedmetadata', () => {
         if (Number.isFinite(activeMedia?.duration)) {
           durEl.textContent = fmtTime(activeMedia.duration);

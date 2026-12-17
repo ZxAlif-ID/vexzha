@@ -1,17 +1,27 @@
 import { escapeHtml, formatBytes } from '../../utils/filename.js';
-import { extractFirstUrlFromText, openSavedFile, readClipboardText, shareSavedFile } from '../../bridge/nativeBridge.js';
+import {
+  extractFirstUrlFromText,
+  getVexzhaNative,
+  openSavedFile,
+  pickFile,
+  readClipboardText,
+  shareSavedFile
+} from '../../bridge/nativeBridge.js';
 import { iconSvg } from '../../utils/icons.js';
 
-export function renderFileDropHtml({ id, label, accept = '*/*', multiple = false, previewImage = false, hint = 'Tap to browse file from device' }) {
+export const MAX_WEB_FALLBACK_BYTES = 25 * 1024 * 1024;
+
+export function renderFileDropHtml({ id, label, accept = '*/*', multiple = false, previewImage = false, hint = 'Tap to browse file' }) {
   return `
     <div>
       <label class="field-label" for="${escapeHtml(id)}">${escapeHtml(label)}</label>
       <label class="vx-file-drop" for="${escapeHtml(id)}" id="${escapeHtml(id)}-drop">
         <input class="vx-file-input" id="${escapeHtml(id)}" type="file" accept="${escapeHtml(accept)}" ${multiple ? 'multiple' : ''}>
-        ${previewImage ? `<div class="vx-file-drop-preview" id="${escapeHtml(id)}-preview" hidden></div>` : `<div class="vx-file-drop-icon">${iconSvg('layers', 20)}</div>`}
+        ${previewImage ? `<div class="vx-file-drop-preview" id="${escapeHtml(id)}-preview" hidden></div>` : ''}
+        <div class="vx-file-drop-icon" id="${escapeHtml(id)}-icon">${iconSvg(previewImage ? 'image' : 'upload', 20)}</div>
         <div class="stack-xs" style="min-inline-size:0;flex:1 1 auto;">
           <strong id="${escapeHtml(id)}-name">${escapeHtml(hint)}</strong>
-          <span class="tiny mono" id="${escapeHtml(id)}-meta">${multiple ? 'Multi-file supported' : 'Select a file to begin'}</span>
+          <span class="tiny" id="${escapeHtml(id)}-meta">${multiple ? 'Tap to pick one or more files from device' : 'Tap to choose photo, video, or PDF'}</span>
         </div>
         <span class="pill" id="${escapeHtml(id)}-btn">Browse</span>
       </label>
@@ -25,42 +35,84 @@ export function wireFileDrop(container, id, onFiles) {
   const nameEl = container.querySelector(`#${id}-name`);
   const metaEl = container.querySelector(`#${id}-meta`);
   const prevEl = container.querySelector(`#${id}-preview`);
-  if (!input || !drop) return input;
+  const iconEl = container.querySelector(`#${id}-icon`);
+  if (!input || !drop) return { input, getFiles: () => [] };
 
   let prevObjectUrl = '';
+  let selectedFiles = [];
 
-  const updateUi = () => {
-    const files = [...(input.files || [])];
+  const applyFiles = (files) => {
+    selectedFiles = files || [];
     if (prevObjectUrl) {
       URL.revokeObjectURL(prevObjectUrl);
       prevObjectUrl = '';
     }
-    if (!files.length) {
+    if (!selectedFiles.length) {
       drop.classList.remove('has-file');
+      if (iconEl) iconEl.hidden = false;
       if (prevEl) { prevEl.hidden = true; prevEl.innerHTML = ''; }
       return;
     }
     drop.classList.add('has-file');
-    const totalBytes = files.reduce((s, f) => s + (f.size || 0), 0);
+    const totalBytes = selectedFiles.reduce((s, f) => s + (Number(f.size) || 0), 0);
+    const hasNativeUri = selectedFiles.some((f) => Boolean(f.uri || f.path));
     if (nameEl) {
-      nameEl.textContent = files.length === 1 ? files[0].name : `${files.length} files selected`;
+      nameEl.textContent = selectedFiles.length === 1 ? (selectedFiles[0].name || 'Selected file') : `${selectedFiles.length} files selected`;
     }
     if (metaEl) {
-      metaEl.textContent = `${formatBytes(totalBytes)}${files.length === 1 && files[0].type ? ` · ${files[0].type}` : ''}`;
+      const sizeStr = totalBytes ? formatBytes(totalBytes) : (hasNativeUri ? 'Native URI' : '');
+      metaEl.textContent = [sizeStr, selectedFiles.length === 1 ? (selectedFiles[0].mime || selectedFiles[0].type || '') : ''].filter(Boolean).join(' · ') || 'Ready';
     }
-    if (prevEl && files[0]?.type?.startsWith('image/')) {
-      prevObjectUrl = URL.createObjectURL(files[0]);
+    const first = selectedFiles[0];
+    if (prevEl && first && ((first.type || first.mime || '').startsWith('image/')) && typeof first.arrayBuffer === 'function') {
+      prevObjectUrl = URL.createObjectURL(first);
+      if (iconEl) iconEl.hidden = true;
       prevEl.hidden = false;
       prevEl.innerHTML = `<img src="${escapeHtml(prevObjectUrl)}" alt="Preview">`;
     } else if (prevEl) {
+      if (iconEl) iconEl.hidden = false;
       prevEl.hidden = true;
       prevEl.innerHTML = '';
     }
-    onFiles?.(files);
+    onFiles?.(selectedFiles);
   };
 
-  input.addEventListener('change', updateUi);
-  return input;
+  input.addEventListener('change', () => {
+    applyFiles([...(input.files || [])]);
+  });
+
+  if (getVexzhaNative()?.pickFile) {
+    drop.addEventListener('click', async (ev) => {
+      ev.preventDefault();
+      const res = await pickFile({ accept: input.accept || '*/*', multiple: input.multiple });
+      if (res?.ok && res.files?.length) {
+        applyFiles(res.files);
+      }
+    });
+  }
+
+  return {
+    input,
+    getFiles: () => selectedFiles
+  };
+}
+
+export async function readWebFileBytesCapped(file, capBytes = MAX_WEB_FALLBACK_BYTES) {
+  if (!file) throw new Error('No file selected.');
+  if (file.uri || file.path) {
+    return null; // Caller should pass native content:// URI directly
+  }
+  if (typeof file.size === 'number' && file.size > capBytes) {
+    throw new Error(`Browser preview supports files up to ${formatBytes(capBytes)}. Use the native app for larger files.`);
+  }
+  if (typeof file.arrayBuffer !== 'function') {
+    throw new Error('File stream unavailable in this context.');
+  }
+  const buf = new Uint8Array(await file.arrayBuffer());
+  if (buf.length > capBytes) {
+    throw new Error(`File exceeds ${formatBytes(capBytes)} browser preview limit.`);
+  }
+  return buf;
 }
 
 export function renderSavedBanner(slotEl, res, extraText = '') {

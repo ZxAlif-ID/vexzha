@@ -1,8 +1,8 @@
 {
   "name": "vexzha",
   "private": true,
-  "version": "0.2.0-alpha.3",
-  "description": "Vexzha Monolith — Sub-5MB Android APK & iOS IPA universal media downloader, Origin Lens, Live WebView Sniffer, and 15 on-device studio labs",
+  "version": "0.3.0",
+  "description": "Vexzha Universal \u2014 Overpower Android APK (yt-dlp + aria2c + FFmpeg) & iOS universal media downloader, Origin Lens, Live WebView Sniffer, and studio tools",
   "type": "module",
   "license": "Apache-2.0",
   "workspaces": [

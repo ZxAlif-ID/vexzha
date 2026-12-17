@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -20,6 +20,16 @@ import { buildPdfFromJpegs } from '../public/js/utils/pdfWriter.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(__dirname, '..');
+
+function getPackageVersion() {
+  try {
+    const raw = readFileSync(resolve(ROOT_DIR, 'package.json'), 'utf8');
+    return JSON.parse(raw).version || '0.3.0';
+  } catch {
+    return '0.3.0';
+  }
+}
+const CLI_VERSION = getPackageVersion();
 
 export function parseCliArgs(argv) {
   const opts = {
@@ -146,7 +156,7 @@ export async function processUrl(url, opts) {
 
   const res = await extract(url, {
     allowAdult: opts.adult,
-    waguriEnabled: opts.waguri || true,
+    waguriEnabled: Boolean(opts.waguri),
     waguriUrl: opts.waguriUrl,
     companionUrl
   });
@@ -222,7 +232,42 @@ export async function processUrl(url, opts) {
   const picked = opts.audioOnly
     ? (res.formats.find((f) => f.hasAudio && !f.hasVideo) || res.formats[0])
     : res.formats[0];
-  const { bytes, sniff } = await downloadFileBuffer(picked.url, picked.headers || res.headers || {});
+  const reqHeaders = picked.headers || res.headers || {};
+
+  if (!opts.audioOnly && picked.needsMux && picked.audioUrl) {
+    const ffmpegBin = whichTool('ffmpeg');
+    const { bytes: vidBytes } = await downloadFileBuffer(picked.url, reqHeaders);
+    const { bytes: audBytes } = await downloadFileBuffer(picked.audioUrl, reqHeaders);
+    const ext = picked.ext || 'mp4';
+    const name = formatFilename('{platform}_{title}_{quality}_{num}', { ...res, quality: picked.quality, ext }, 1);
+    const outPath = join(opts.outDir, name);
+    if (ffmpegBin) {
+      const tmpV = `${outPath}.vid.tmp`;
+      const tmpA = `${outPath}.aud.tmp`;
+      writeFileSync(tmpV, vidBytes);
+      writeFileSync(tmpA, audBytes);
+      try {
+        const muxRes = spawnSync(ffmpegBin, [
+          '-y', '-i', tmpV, '-i', tmpA,
+          '-c:v', 'copy', '-c:a', ext === 'mp4' ? 'aac' : 'copy',
+          ...(ext === 'mp4' ? ['-movflags', '+faststart'] : []), outPath
+        ], { stdio: 'pipe' });
+        if (muxRes.status === 0 && existsSync(outPath)) {
+          console.log(`  Muxed & Saved: ${outPath}`);
+          return 0;
+        }
+      } finally {
+        try { if (existsSync(tmpV)) unlinkSync(tmpV); } catch {}
+        try { if (existsSync(tmpA)) unlinkSync(tmpA); } catch {}
+      }
+    }
+    console.warn('  [WARN] ffmpeg unavailable or mux failed; saving video stream only.');
+    writeFileSync(outPath, vidBytes);
+    console.log(`  Saved: ${outPath} (${formatBytes(vidBytes.length)})`);
+    return 0;
+  }
+
+  const { bytes, sniff } = await downloadFileBuffer(picked.url, reqHeaders);
   const ext = (picked.sniffType && sniff?.ext) ? sniff.ext : (picked.ext || sniff?.ext || 'mp4');
   const name = formatFilename('{platform}_{title}_{quality}_{num}', { ...res, quality: picked.quality, ext }, 1);
   const outPath = join(opts.outDir, name);
@@ -232,7 +277,7 @@ export async function processUrl(url, opts) {
 }
 
 function printHelp() {
-  console.log(`Vexzha CLI v0.2.0-alpha.2
+  console.log(`Vexzha CLI v${CLI_VERSION}
 
 Usage:
   vexzha <URL> [options]

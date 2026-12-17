@@ -39,7 +39,7 @@ jobs:
       - name: Run Node test suite
         run: npm test
 
-      - name: Run Sub-5MB size budget audit
+      - name: Run Design 2A+ efficiency audit
         run: npm run audit:size
 
       - name: Run Python companion & hub unit tests
@@ -51,7 +51,7 @@ jobs:
       - name: Zero-leak hygiene check
         run: node scripts/check-hygiene.mjs
 
-  build-android-apk:
+  build-android-universal-apk:
     needs: test-and-lint
     runs-on: ubuntu-latest
     steps:
@@ -85,27 +85,38 @@ jobs:
           pnpm install --frozen-lockfile || pnpm install
           npx cap sync android
 
-      - name: Build Universal R8 Release APK
+      - name: Run Android JVM Unit Tests & Build Universal R8 Release APK
         run: |
+          gradle -p android testDebugUnitTest --stacktrace
           gradle -p android assembleRelease --stacktrace
           ls -lh android/app/build/outputs/apk/release/*.apk
 
-      - name: Enforce universal-only & < 5 MB APK ceiling
+      - name: Enforce universal arm64+arm32 ABI & <= 150 MB APK guard
         run: |
           python3 - <<'EOF'
-          import json
+          import json, zipfile
           from pathlib import Path
+
           version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
           apks = list(Path("android/app/build/outputs/apk/release").glob("*.apk"))
           expected_name = f"vexzha-v{version}-universal.apk"
           if len(apks) != 1 or apks[0].name != expected_name:
               raise SystemExit(f"ERROR: Expected single {expected_name}, got {[a.name for a in apks]}")
-          limit = 5 * 1024 * 1024
+
           apk = apks[0]
           sz = apk.stat().st_size
+          limit = 150 * 1024 * 1024
           print(f"{apk.name}: {sz:,} bytes ({sz / (1024 * 1024):.2f} MB)")
-          if sz >= limit:
-              raise SystemExit(f"FAIL: {apk.name} exceeds 5.00 MB hard ceiling ({sz} >= {limit})")
+          if sz > limit:
+              raise SystemExit(f"FAIL: {apk.name} exceeds 150.00 MB Design 2A+ guard ({sz} > {limit})")
+
+          with zipfile.ZipFile(apk) as zf:
+              abis = {p.split("/")[1] for p in zf.namelist() if p.startswith("lib/") and len(p.split("/")) >= 3}
+          print(f"Packaged native ABIs: {sorted(abis)}")
+          if "x86" in abis or "x86_64" in abis:
+              raise SystemExit(f"FAIL: Forbidden x86/x86_64 ABI found in APK: {abis}")
+          if not {"arm64-v8a", "armeabi-v7a"}.issubset(abis):
+              raise SystemExit(f"FAIL: Missing arm64-v8a or armeabi-v7a ABI in APK: {abis}")
           EOF
 
       - name: Upload Android Release Universal APK
@@ -141,14 +152,24 @@ jobs:
           pnpm install --frozen-lockfile || pnpm install
           npx cap sync ios
 
-      - name: Build Unsigned iOS IPA
+      - name: Build Unsigned iOS IPA & enforce <= 15 MB guard
         run: |
           VERSION=$(node -p "require('./package.json').version")
           xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release -sdk iphoneos -archivePath build/Vexzha.xcarchive archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGNING_IDENTITY=""
           mkdir -p Payload dist-assets
           cp -r build/Vexzha.xcarchive/Products/Applications/App.app Payload/
-          zip -r "dist-assets/vexzha-v${VERSION}-ios-unsigned.ipa" Payload
-          ls -lh dist-assets/*.ipa
+          IPA_PATH="dist-assets/vexzha-v${VERSION}-ios-unsigned.ipa"
+          zip -r "$IPA_PATH" Payload
+          ls -lh "$IPA_PATH"
+          python3 - <<PY
+          from pathlib import Path
+          p = Path("$IPA_PATH")
+          sz = p.stat().st_size
+          limit = 15 * 1024 * 1024
+          print(f"{p.name}: {sz:,} bytes ({sz / (1024 * 1024):.2f} MB)")
+          if sz > limit:
+              raise SystemExit(f"FAIL: {p.name} exceeds 15.00 MB iOS Lite guard ({sz} > {limit})")
+          PY
 
       - name: Upload iOS Unsigned IPA
         uses: actions/upload-artifact@v4

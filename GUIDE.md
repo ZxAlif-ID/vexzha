@@ -2,8 +2,8 @@
 
 ## 1. Mobile Installation (Android APK & iOS IPA)
 
-### Android (< 5 MB Split APK)
-1. Download `vexzha-vX.Y.Z-arm64-v8a.apk` (recommended for modern Android devices) or `universal.apk` from Releases.
+### Android (Universal Overpower APK <= 150 MB)
+1. Download `vexzha-vX.Y.Z-universal.apk` (`arm64-v8a` + `armeabi-v7a` with bundled `yt-dlp`, `FFmpeg`, and `aria2c`) from Releases.
 2. Verify checksums with `sha256sum -c SHA256SUMS.txt`.
 3. Install and share links directly from any social app via **Share -> Vexzha Quick Save**, or paste URLs inside **Home**.
 

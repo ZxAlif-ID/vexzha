@@ -9,10 +9,15 @@ export class CloakWaguriClient {
     this.baseUrl = String(options.baseUrl || DEFAULT_WAGURI_URL).replace(/\/+$/, '');
     this.transport = options.transport;
     this.clearanceCache = new Map();
+    this.healthTtlMs = Number(options.healthTtlMs) >= 0 ? Number(options.healthTtlMs) : 30000;
+    this._healthCache = null;
   }
 
   setBaseUrl(url) {
-    if (url) this.baseUrl = String(url).replace(/\/+$/, '');
+    if (url) {
+      this.baseUrl = String(url).replace(/\/+$/, '');
+      this._healthCache = null;
+    }
   }
 
   getCachedCookies(targetUrl) {
@@ -21,16 +26,23 @@ export class CloakWaguriClient {
     return this.clearanceCache.get(host) || '';
   }
 
-  async health() {
+  async health(opts = {}) {
+    const now = Date.now();
+    if (!opts.force && this._healthCache && (now - this._healthCache.at) < this.healthTtlMs) {
+      return this._healthCache.result;
+    }
+    let result;
     try {
       const res = await fetchJson(`${this.baseUrl}/health`, {
-        timeoutMs: 3500,
+        timeoutMs: opts.timeoutMs || 2500,
         transport: this.transport
       });
-      return { ok: res.ok, status: res.status, data: res.data };
+      result = { ok: res.ok, status: res.status, data: res.data };
     } catch (err) {
-      return { ok: false, status: 0, error: err.message || 'Cloak-Waguri unreachable' };
+      result = { ok: false, status: 0, error: err.message || 'Cloak-Waguri unreachable' };
     }
+    this._healthCache = { at: Date.now(), result };
+    return result;
   }
 
   async poolStatus() {

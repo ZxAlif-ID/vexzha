@@ -1,4 +1,4 @@
-import { fetchJson, fetchText, httpMultipartUpload, sniffMediaType } from '../core/httpClient.js';
+import { fetchJson, fetchText, httpMultipartUpload, httpRequest, sniffMediaType } from '../core/httpClient.js';
 
 // Pure-JS RFC 1321 MD5 implementation for offline 0ms Booru origin lookup
 const MD5_S = [
@@ -92,12 +92,24 @@ export async function uploadEphemeralImage(bytes, filename = 'vexzha_lens.png', 
 
   const hosts = [
     {
+      host: 'litterbox.catbox.moe',
+      endpoint: 'https://litterbox.catbox.moe/resources/internals/api.php',
+      fieldName: 'fileToUpload',
+      extraFields: { reqtype: 'fileupload', time: '1h' },
+      expires: '1h',
+      timeoutMs: 8000,
+      parseUrl: (body) => {
+        const trimmed = String(body || '').trim();
+        return /^https?:\/\/litterbox\.catbox\.moe\/\S+/i.test(trimmed) ? trimmed : '';
+      }
+    },
+    {
       host: 'qu.ax',
       endpoint: 'https://qu.ax/upload.php',
       fieldName: 'files[]',
       extraFields: {},
       expires: '30d',
-      timeoutMs: 10000,
+      timeoutMs: 8000,
       parseUrl: (body) => {
         try {
           const j = JSON.parse(body || '{}');
@@ -109,12 +121,71 @@ export async function uploadEphemeralImage(bytes, filename = 'vexzha_lens.png', 
       }
     },
     {
+      host: 'uguu.se',
+      endpoint: 'https://uguu.se/upload',
+      fieldName: 'files[]',
+      extraFields: {},
+      expires: '3h',
+      timeoutMs: 8000,
+      parseUrl: (body) => {
+        try {
+          const j = JSON.parse(body || '{}');
+          const u = String(j?.files?.[0]?.url || '').trim();
+          return /^https?:\/\//i.test(u) ? u : '';
+        } catch {
+          return '';
+        }
+      }
+    },
+    {
+      host: 'tmpfiles.org',
+      endpoint: 'https://tmpfiles.org/api/v1/upload',
+      fieldName: 'file',
+      extraFields: {},
+      expires: '1h',
+      timeoutMs: 9000,
+      parseUrl: (body) => {
+        try {
+          const j = JSON.parse(body || '{}');
+          const rawUrl = String(j?.data?.url || '').trim();
+          if (!rawUrl) return '';
+          return rawUrl.replace(/^https?:\/\/tmpfiles\.org\/(?!dl\/)/i, 'https://tmpfiles.org/dl/');
+        } catch {
+          return '';
+        }
+      }
+    },
+    {
+      host: 'catbox.moe',
+      endpoint: 'https://catbox.moe/user/api.php',
+      fieldName: 'fileToUpload',
+      extraFields: { reqtype: 'fileupload' },
+      expires: 'permanent',
+      timeoutMs: 9000,
+      parseUrl: (body) => {
+        const trimmed = String(body || '').trim();
+        return /^https?:\/\/files\.catbox\.moe\/\S+/i.test(trimmed) ? trimmed : '';
+      }
+    },
+    {
+      host: '0x0.st',
+      endpoint: 'https://0x0.st',
+      fieldName: 'file',
+      extraFields: {},
+      expires: '30d',
+      timeoutMs: 8000,
+      parseUrl: (body) => {
+        const trimmed = String(body || '').trim();
+        return /^https?:\/\/0x0\.st\/\S+/i.test(trimmed) ? trimmed : '';
+      }
+    },
+    {
       host: 'freeimage.host',
       endpoint: 'https://freeimage.host/api/1/upload',
       fieldName: 'source',
       extraFields: { key: '6d207e02198a847aa98d0a2a901485a5', format: 'json' },
       expires: 'host',
-      timeoutMs: 10000,
+      timeoutMs: 9000,
       parseUrl: (body) => {
         try {
           const j = JSON.parse(body || '{}');
@@ -131,7 +202,7 @@ export async function uploadEphemeralImage(bytes, filename = 'vexzha_lens.png', 
       fieldName: 'files[]',
       extraFields: {},
       expires: 'host',
-      timeoutMs: 10000,
+      timeoutMs: 9000,
       parseUrl: (body) => {
         try {
           const j = JSON.parse(body || '{}');
@@ -140,36 +211,6 @@ export async function uploadEphemeralImage(bytes, filename = 'vexzha_lens.png', 
         } catch {
           return '';
         }
-      }
-    },
-    {
-      host: 'tmpfiles.org',
-      endpoint: 'https://tmpfiles.org/api/v1/upload',
-      fieldName: 'file',
-      extraFields: {},
-      expires: '1h',
-      timeoutMs: 12000,
-      parseUrl: (body) => {
-        try {
-          const j = JSON.parse(body || '{}');
-          const rawUrl = String(j?.data?.url || '').trim();
-          if (!rawUrl) return '';
-          return rawUrl.replace(/^https?:\/\/tmpfiles\.org\/(?!dl\/)/i, 'https://tmpfiles.org/dl/');
-        } catch {
-          return '';
-        }
-      }
-    },
-    {
-      host: 'litterbox.catbox.moe',
-      endpoint: 'https://litterbox.catbox.moe/resources/internals/api.php',
-      fieldName: 'fileToUpload',
-      extraFields: { reqtype: 'fileupload', time: '1h' },
-      expires: '1h',
-      timeoutMs: 8000,
-      parseUrl: (body) => {
-        const trimmed = String(body || '').trim();
-        return /^https?:\/\/litterbox\.catbox\.moe\/\S+/i.test(trimmed) ? trimmed : '';
       }
     }
   ];
@@ -185,7 +226,7 @@ export async function uploadEphemeralImage(bytes, filename = 'vexzha_lens.png', 
         filename: safeName,
         mimeType: resolvedMime,
         extraFields: h.extraFields,
-        timeoutMs: options.timeoutMs || h.timeoutMs || 12000,
+        timeoutMs: options.timeoutMs || h.timeoutMs || 9000,
         transport: options.transport,
         nativeUpload: options.nativeUpload
       });
@@ -252,6 +293,25 @@ export async function lookupBooruMd5(md5, options = {}) {
       options
     ),
     ctxLookup(
+      'Gelbooru',
+      `https://gelbooru.com/index.php?page=dapi&s=post&q=index&json=1&tags=md5:${md5}`,
+      (d) => {
+        const arr = Array.isArray(d) ? d : (Array.isArray(d?.post) ? d.post : []);
+        const p = arr[0];
+        if (!p?.id) return null;
+        return {
+          engine: 'Gelbooru MD5',
+          title: `Gelbooru #${p.id}`,
+          sourceUrl: p.source || `https://gelbooru.com/index.php?page=post&s=view&id=${p.id}`,
+          postUrl: `https://gelbooru.com/index.php?page=post&s=view&id=${p.id}`,
+          previewUrl: p.preview_url || p.file_url || '',
+          resolution: p.width ? `${p.width}x${p.height}` : '',
+          confidence: 100
+        };
+      },
+      options
+    ),
+    ctxLookup(
       'Yande.re',
       `https://yande.re/post.json?tags=md5:${md5}`,
       (d) => {
@@ -262,6 +322,24 @@ export async function lookupBooruMd5(md5, options = {}) {
           title: `Yande.re #${p.id}`,
           sourceUrl: p.source || `https://yande.re/post/show/${p.id}`,
           postUrl: `https://yande.re/post/show/${p.id}`,
+          previewUrl: p.preview_url || p.sample_url || '',
+          resolution: p.width ? `${p.width}x${p.height}` : '',
+          confidence: 100
+        };
+      },
+      options
+    ),
+    ctxLookup(
+      'Konachan',
+      `https://konachan.com/post.json?tags=md5:${md5}`,
+      (d) => {
+        const p = Array.isArray(d) ? d[0] : null;
+        if (!p?.id) return null;
+        return {
+          engine: 'Konachan MD5',
+          title: `Konachan #${p.id}`,
+          sourceUrl: p.source || `https://konachan.com/post/show/${p.id}`,
+          postUrl: `https://konachan.com/post/show/${p.id}`,
           previewUrl: p.preview_url || p.sample_url || '',
           resolution: p.width ? `${p.width}x${p.height}` : '',
           confidence: 100
@@ -308,32 +386,44 @@ async function ctxLookup(label, url, mapper, options) {
 export async function searchTraceMoe({ imageUrl, imageBlob, bytes, filename, mimeType, transport, nativeUpload } = {}) {
   try {
     let data = null;
-    if (imageUrl) {
-      const endpoint = `https://api.trace.moe/search?anilistInfo&url=${encodeURIComponent(imageUrl)}`;
-      const res = await fetchJson(endpoint, { transport, timeoutMs: 8000 });
-      data = res.ok ? res.data : null;
-    } else {
-      let buf = bytes instanceof Uint8Array ? bytes : (bytes ? new Uint8Array(bytes) : new Uint8Array(0));
-      if (!buf.length && imageBlob?.arrayBuffer) {
-        buf = new Uint8Array(await imageBlob.arrayBuffer());
-      }
-      if (!buf.length) return [];
+    let buf = bytes instanceof Uint8Array ? bytes : (bytes ? new Uint8Array(bytes) : new Uint8Array(0));
+    if (!buf.length && imageBlob?.arrayBuffer) {
+      buf = new Uint8Array(await imageBlob.arrayBuffer());
+    }
+
+    if (buf.length) {
+      const resolvedMime = mimeType || imageBlob?.type || sniffMediaType(buf)?.mime || 'image/jpeg';
       const res = await httpMultipartUpload('https://api.trace.moe/search?anilistInfo', {
         fieldName: 'image',
         bytes: buf,
         filename: filename || 'frame.jpg',
-        mimeType: mimeType || imageBlob?.type || 'image/jpeg',
-        timeoutMs: 8000,
+        mimeType: resolvedMime,
+        timeoutMs: 9000,
         transport,
         nativeUpload
       });
       if (res.ok && res.body) {
-        try {
-          data = JSON.parse(res.body);
-        } catch {
-          data = null;
+        try { data = JSON.parse(res.body); } catch { data = null; }
+      }
+      // Direct raw binary POST fallback if multipart failed
+      if (!data?.result && typeof transport === 'function') {
+        const rawRes = await httpRequest('https://api.trace.moe/search?anilistInfo', {
+          method: 'POST',
+          headers: { 'Content-Type': resolvedMime },
+          body: buf,
+          timeoutMs: 9000,
+          transport
+        });
+        if (rawRes.ok && rawRes.body) {
+          try { data = JSON.parse(rawRes.body); } catch { data = null; }
         }
       }
+    }
+
+    if (!data?.result && imageUrl) {
+      const endpoint = `https://api.trace.moe/search?anilistInfo&url=${encodeURIComponent(imageUrl)}`;
+      const res = await fetchJson(endpoint, { transport, timeoutMs: 8000 });
+      data = res.ok ? res.data : null;
     }
 
     if (!Array.isArray(data?.result)) return [];
@@ -430,9 +520,20 @@ export async function searchIqdb({ imageUrl, bytes, filename, mimeType, transpor
   }
 }
 
-export function buildVisualEngineLinks(imageUrl = '') {
+export function buildVisualEngineLinks(imageUrl = '', options = {}) {
   const clean = String(imageUrl || '').trim();
-  if (!/^https?:\/\//i.test(clean)) return [];
+  if (!/^https?:\/\//i.test(clean)) {
+    if (!options.includeFallback) return [];
+    return [
+      { id: 'google_lens', name: 'Google Lens', url: 'https://lens.google.com/', requiresUpload: true },
+      { id: 'yandex', name: 'Yandex Images', url: 'https://yandex.com/images/', requiresUpload: true },
+      { id: 'bing', name: 'Bing Visual', url: 'https://www.bing.com/visualsearch', requiresUpload: true },
+      { id: 'saucenao', name: 'SauceNAO', url: 'https://saucenao.com/', requiresUpload: true },
+      { id: 'ascii2d', name: 'Ascii2D', url: 'https://ascii2d.net/', requiresUpload: true },
+      { id: 'iqdb', name: 'IQDB', url: 'https://iqdb.org/', requiresUpload: true },
+      { id: 'tineye', name: 'TinEye', url: 'https://tineye.com/', requiresUpload: true }
+    ];
+  }
   const enc = encodeURIComponent(clean);
   return [
     { id: 'google_lens', name: 'Google Lens', url: `https://lens.google.com/uploadbyurl?url=${enc}` },
@@ -468,6 +569,7 @@ export async function inspectMediaOrigin({
   let ephemeralUrl = '';
   let ephemeralHost = '';
   let uploadError = '';
+  let uploadAttempts = [];
 
   if (!effectiveUrl && buf.length && autoUpload !== false) {
     onStatus?.('Uploading ephemeral frame...');
@@ -475,6 +577,7 @@ export async function inspectMediaOrigin({
       transport,
       nativeUpload
     });
+    uploadAttempts = up.attempts || [];
     if (up.ok && up.url) {
       effectiveUrl = up.url;
       ephemeralUrl = up.url;
@@ -499,14 +602,18 @@ export async function inspectMediaOrigin({
   const animeMatches = animeRes.status === 'fulfilled' ? animeRes.value : [];
   const iqdbMatches = iqdbRes.status === 'fulfilled' ? iqdbRes.value : [];
   const matches = [...md5Matches, ...iqdbMatches, ...animeMatches].sort((a, b) => (b.confidence || 0) - (a.confidence || 0));
+
   return {
     ok: true,
     md5,
     forensics,
     ephemeralUrl,
+    uploadUrl: ephemeralUrl || (effectiveUrl || ''),
     ephemeralHost,
     uploadError,
+    uploadAttempts,
     matches,
-    visualEngines: buildVisualEngineLinks(effectiveUrl)
+    directMatches: matches,
+    visualEngines: buildVisualEngineLinks(effectiveUrl, { includeFallback: true })
   };
 }

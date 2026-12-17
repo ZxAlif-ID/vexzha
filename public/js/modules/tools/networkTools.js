@@ -1,18 +1,21 @@
 import { escapeHtml, formatBytes } from '../../utils/filename.js';
-import { getCookiesForUrl, getSettings, isAgeConfirmed } from '../../utils/storage.js';
+import { APP_VERSION, getCookiesForUrl, getCookiesMap, getSettings } from '../../utils/storage.js';
 import {
   attachImageFallback,
   dumpDeviceDiagnostics,
   fetchMediaBytes,
+  getEngineStatus,
+  getScraperTransport,
+  getVexzhaEngine,
   getVexzhaNative,
   isCapacitorNative,
   openExternalUrl,
-  openLiveSniffer,
+  openSniffer,
   saveBytesToDevice,
   writeClipboardText
 } from '../../bridge/nativeBridge.js';
 import { downloadManager } from '../downloadManager.js';
-import { renderFileDropHtml, renderSavedBanner, wireFileDrop, wirePasteButton } from './fileDrop.js';
+import { readWebFileBytesCapped, renderFileDropHtml, renderSavedBanner, wireFileDrop, wirePasteButton } from './fileDrop.js';
 import { iconSvg } from '../../utils/icons.js';
 
 function getScrapersApi() {
@@ -84,6 +87,11 @@ async function fetchTextSafe(url) {
       if (r && r.status >= 200 && r.status < 300 && typeof r.body === 'string') return r.body;
     } catch {}
   }
+  const transport = getScraperTransport();
+  if (transport) {
+    const r = await transport(url, { method: 'GET' });
+    if (r?.ok && r.body) return r.body;
+  }
   const api = getScrapersApi();
   if (api?.fetchText) {
     try {
@@ -98,8 +106,8 @@ async function fetchTextSafe(url) {
 
 async function downscaleImageForUpload(file, rawBytes, maxDim = 1280, quality = 0.86) {
   try {
-    if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') {
-      return { bytes: rawBytes, filename: file.name, mime: file.type || 'image/jpeg', width: 0, height: 0 };
+    if (typeof createImageBitmap !== 'function' || typeof document === 'undefined' || !(file instanceof Blob)) {
+      return { bytes: rawBytes, filename: file.name || 'frame.jpg', mime: file.type || file.mime || 'image/jpeg', width: 0, height: 0 };
     }
     const bmp = await createImageBitmap(file);
     const w = bmp.width || 0;
@@ -122,13 +130,14 @@ async function downscaleImageForUpload(file, rawBytes, maxDim = 1280, quality = 
     const stem = (file.name || 'frame').replace(/\.[^.]+$/, '');
     return { bytes: outBytes, filename: `${stem}_lens.jpg`, mime: 'image/jpeg', width: w, height: h };
   } catch {
-    return { bytes: rawBytes, filename: file.name, mime: file.type || 'image/jpeg', width: 0, height: 0 };
+    return { bytes: rawBytes, filename: file.name || 'frame.jpg', mime: file.type || 'image/jpeg', width: 0, height: 0 };
   }
 }
 
 export function renderNetworkTool(toolId, container, toast, options = {}) {
   const settings = getSettings();
-  const allowAdult = settings.showAdult && isAgeConfirmed();
+  const allowAdult = false;
+  const transport = getScraperTransport();
   const prefill = typeof options.prefill === 'string'
     ? options.prefill
     : (options.prefill?.imageUrl || options.prefill?.url || '');
@@ -138,7 +147,7 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       <div class="stack-md">
         ${renderFileDropHtml({
           id: 't-ol-file',
-          label: 'Pick local photo / frame (0ms MD5 + EXIF/C2PA + Auto-Upload)',
+          label: 'Pick local photo / frame (MD5 + EXIF/C2PA + Auto-Upload)',
           accept: 'image/*',
           previewImage: true,
           hint: 'Select photo or screenshot'
@@ -150,16 +159,16 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
             <button type="button" class="btn btn--sm" id="t-ol-paste">Paste</button>
           </div>
         </div>
-        <div class="cluster">
-          <button type="button" class="btn btn--primary" id="t-ol-run">Trace Source</button>
-          <button type="button" class="btn" id="t-ol-engines">Visual Engines</button>
+        <div class="btn-pair-grid">
+          <button type="button" class="btn btn--primary" id="t-ol-run">${iconSvg('lens', 16)} Trace Source</button>
+          <button type="button" class="btn" id="t-ol-engines">${iconSvg('globe', 16)} Visual Engines</button>
         </div>
         <div id="t-ol-out" class="stack-sm"></div>
       </div>
     `;
 
     const out = container.querySelector('#t-ol-out');
-    const fileInput = wireFileDrop(container, 't-ol-file');
+    const fileDrop = wireFileDrop(container, 't-ol-file');
     const urlInput = container.querySelector('#t-ol-url');
     wirePasteButton(container.querySelector('#t-ol-paste'), urlInput, toast);
     const runBtn = container.querySelector('#t-ol-run');
@@ -172,6 +181,15 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       engBtn.disabled = busy;
     }
 
+    async function readSelectedFileBytes(f) {
+      if (!f) return new Uint8Array(0);
+      if (f.uri && !(f instanceof Blob)) {
+        const resp = await fetch(globalThis.Capacitor?.convertFileSrc?.(f.uri) || f.uri);
+        return new Uint8Array(await resp.arrayBuffer());
+      }
+      return (await readWebFileBytesCapped(f)) || new Uint8Array(0);
+    }
+
     async function resolveImageTarget(file, rawBytes, rawUrl) {
       if (rawUrl) {
         return { effectiveUrl: rawUrl, ephemeralUrl: '', ephemeralHost: '', uploadError: '' };
@@ -179,14 +197,14 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       if (!file || !rawBytes?.length) {
         return { effectiveUrl: '', ephemeralUrl: '', ephemeralHost: '', uploadError: '' };
       }
-      const key = `${file.name}:${file.size}:${file.lastModified}`;
+      const key = `${file.name}:${file.size}:${file.lastModified || ''}`;
       if (cachedUpload.key === key && cachedUpload.url) {
         return { effectiveUrl: cachedUpload.url, ephemeralUrl: cachedUpload.url, ephemeralHost: cachedUpload.host, uploadError: '' };
       }
       if (typeof api?.uploadEphemeralImage === 'function') {
         const prepared = await downscaleImageForUpload(file, rawBytes, 1280, 0.86);
         try {
-          const up = await api.uploadEphemeralImage(prepared.bytes, prepared.filename, prepared.mime);
+          const up = await api.uploadEphemeralImage(prepared.bytes, prepared.filename, prepared.mime, { transport });
           const upUrl = typeof up === 'string' ? up : (up?.url || up?.ephemeralUrl || '');
           if (upUrl) {
             cachedUpload = { key, url: upUrl, host: up?.host || '', expires: up?.expires || '1h' };
@@ -222,7 +240,7 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
         }
       });
       scope.querySelectorAll('[data-lens-thumb]').forEach((imgEl) => {
-        attachImageFallback(imgEl, imgEl.getAttribute('src') || '', '');
+        attachImageFallback(imgEl, imgEl.getAttribute('src') || '', '', { compactLabel: true });
       });
     }
 
@@ -253,7 +271,7 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       }
       return `
         <div class="stack-xs">
-          <span class="group-label">Direct Visual Search Engines (Tap to Search Directly)</span>
+          <span class="group-label">Direct Visual Search Engines</span>
           <div class="cluster">
             ${direct.map((e) => `<a class="btn btn--sm" data-lens-ext="1" href="${escapeHtml(e.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(e.name)}</a>`).join('')}
           </div>
@@ -262,17 +280,16 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
     }
 
     async function runLens() {
-      const f = fileInput.files?.[0];
+      const f = fileDrop.getFiles()[0];
       const rawUrl = urlInput.value.trim();
       if (!f && !rawUrl) return toast('Select an image file or paste an image URL.', 'error');
       setButtonsBusy(true);
       try {
-        const rawBytes = f ? new Uint8Array(await f.arrayBuffer()) : new Uint8Array(0);
+        const rawBytes = await readSelectedFileBytes(f);
         const md5 = rawBytes.length ? api.computeMd5Hex(rawBytes) : '';
         const forensics = api.inspectExifC2pa(rawBytes, f?.name || '');
         const hints = forensics?.hints || [];
 
-        // Step 1: Instant 0ms forensic & MD5 shell + uploading indicator
         out.innerHTML = `
           <div class="hairline-list">
             ${md5 ? `<div class="hairline-row"><span>MD5</span><span class="mono tiny">${escapeHtml(md5)}</span></div>` : ''}
@@ -286,15 +303,14 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
           </div>
           <div id="t-ol-engines-slot">
             <div class="scanner-bar" aria-hidden="true"></div>
-            <div class="pill">Uploading frame &amp; generating 7 direct search links...</div>
+            <div class="pill">Uploading frame &amp; generating direct search links...</div>
           </div>
           <div id="t-ol-matches-slot" class="hairline-list">
-            <div class="hairline-row tiny">Queued reverse DB lookups (Booru MD5 / IQDB / trace.moe)...</div>
+            <div class="hairline-row tiny">Querying Booru MD5 / IQDB / trace.moe...</div>
           </div>
         `;
         wireOutputEvents(out);
 
-        // Step 2: Upload fast & show 7 Visual Engine links IMMEDIATELY
         const resolved = await resolveImageTarget(f, rawBytes, rawUrl);
         const effectiveUrl = resolved.effectiveUrl || rawUrl;
         const engSlot = out.querySelector('#t-ol-engines-slot');
@@ -309,18 +325,15 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
           wireOutputEvents(engSlot);
         }
 
-        // Step 3: Run MD5 / IQDB / trace.moe asynchronously without blocking visual links (autoUpload: false prevents double upload!)
         const matchesSlot = out.querySelector('#t-ol-matches-slot');
-        if (matchesSlot) {
-          matchesSlot.innerHTML = '<div class="hairline-row tiny">Querying Booru MD5 / IQDB / trace.moe...</div>';
-        }
         const res = await api.inspectMediaOrigin({
           bytes: rawBytes,
           filename: f?.name || '',
           imageUrl: effectiveUrl,
-          imageBlob: f || null,
-          mimeType: f?.type || 'image/jpeg',
-          autoUpload: false
+          imageBlob: f instanceof Blob ? f : null,
+          mimeType: f?.type || f?.mime || 'image/jpeg',
+          autoUpload: false,
+          transport
         });
 
         if (matchesSlot) {
@@ -334,7 +347,7 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
             return `
               <div class="hairline-row hairline-row--wrap">
                 <div class="cluster" style="flex-wrap:nowrap;min-inline-size:0;flex:1 1 200px;">
-                  ${thumb ? `<div class="lens-match-thumb"><img data-lens-thumb="1" src="${escapeHtml(thumb)}" alt="${escapeHtml(m.title || 'Match')}" referrerpolicy="no-referrer" decoding="async"></div>` : ''}
+                  ${thumb ? `<div class="lens-match-thumb"><img data-lens-thumb="1" src="${escapeHtml(thumb)}" alt="${escapeHtml(m.title || 'Match')}" loading="lazy" referrerpolicy="no-referrer" decoding="async"></div>` : ''}
                   <div class="stack-xs" style="min-inline-size:0;flex:1 1 auto;">
                     <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(m.title || 'Visual Match')}</strong>
                     <span class="tiny mono">${escapeHtml(metaParts.join(' · '))}</span>
@@ -346,7 +359,7 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
                 </div>
               </div>
             `;
-          }).join('') || '<div class="hairline-row tiny">No direct Booru/IQDB/trace.moe match — use the 7 direct Visual Engines above.</div>';
+          }).join('') || '<div class="hairline-row tiny">No direct Booru/IQDB/trace.moe match — use the direct Visual Engines above.</div>';
           wireOutputEvents(matchesSlot);
         }
       } catch (err) {
@@ -359,13 +372,13 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
 
     runBtn.addEventListener('click', runLens);
     engBtn.addEventListener('click', async () => {
-      const f = fileInput.files?.[0];
+      const f = fileDrop.getFiles()[0];
       const rawUrl = urlInput.value.trim();
       if (!f && !rawUrl) return toast('Select an image file or paste an image URL.', 'error');
       setButtonsBusy(true);
       out.innerHTML = '<div class="scanner-bar" aria-hidden="true"></div><div class="pill">Preparing direct search URLs...</div>';
       try {
-        const rawBytes = f ? new Uint8Array(await f.arrayBuffer()) : new Uint8Array(0);
+        const rawBytes = await readSelectedFileBytes(f);
         const resolved = await resolveImageTarget(f, rawBytes, rawUrl);
         const effectiveUrl = resolved.effectiveUrl || rawUrl;
         const links = effectiveUrl ? api.buildVisualEngineLinks(effectiveUrl) : [];
@@ -388,7 +401,7 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
     container.innerHTML = `
       <div class="stack-md">
         <div>
-          <label class="field-label" for="t-lr-url">Shortlink or tracking URL (Safelinku, Boost.ink, vt.tiktok)</label>
+          <label class="field-label" for="t-lr-url">Shortlink or tracking URL</label>
           <div class="input-with-btn">
             <input class="field-input mono" id="t-lr-url" type="url" placeholder="https://sfl.gl/... or https://pin.it/..." value="${escapeHtml(prefill)}">
             <button type="button" class="btn btn--sm" id="t-lr-paste">Paste</button>
@@ -406,7 +419,7 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       const out = container.querySelector('#t-lr-out');
       out.innerHTML = '<div class="hairline-row tiny">Following hops &amp; decoding gateway...</div>';
       try {
-        const res = await getScrapersApi().resolveLink(raw);
+        const res = await getScrapersApi().resolveLink(raw, { transport });
         const finalUrl = res?.finalUrl || '';
         const hops = res?.hops || [];
         out.innerHTML = `
@@ -499,7 +512,7 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       container.querySelector('#t-un-summary').hidden = true;
       list.innerHTML = '<div class="hairline-row tiny">Probing 25 platforms &amp; 9 Cloudflare DoH TLDs...</div>';
       try {
-        lastScan = await getScrapersApi().checkUsernameAcrossPlatforms(handle);
+        lastScan = await getScrapersApi().checkUsernameAcrossPlatforms(handle, { transport });
         paintUsernameResults();
       } catch (err) {
         list.innerHTML = `<div class="hairline-row tiny">${escapeHtml(err?.message || 'Probe failed')}</div>`;
@@ -514,7 +527,7 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
         <div>
           <label class="field-label" for="t-tt-user">TikTok @username or profile URL</label>
           <div class="input-with-btn">
-            <input class="field-input mono" id="t-tt-user" placeholder="e.g. fillavar or https://www.tiktok.com/@..." value="${escapeHtml(prefill)}">
+            <input class="field-input mono" id="t-tt-user" placeholder="e.g. username or https://www.tiktok.com/@..." value="${escapeHtml(prefill)}">
             <button type="button" class="btn btn--sm" id="t-tt-paste">Paste</button>
           </div>
         </div>
@@ -529,15 +542,15 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       const raw = userInp.value.trim();
       if (!raw) return toast('Enter a TikTok username or profile URL.', 'error');
       const out = container.querySelector('#t-tt-out');
-      out.innerHTML = '<div class="scanner-bar" aria-hidden="true"></div><div class="pill">Resolving TikTok profile intelligence...</div>';
+      out.innerHTML = '<div class="scanner-bar" aria-hidden="true"></div><div class="pill">Resolving TikTok profile...</div>';
       try {
-        const res = await getScrapersApi().lookupTikTokProfile(raw, { cookies: getCookiesForUrl('https://www.tiktok.com/') });
+        const res = await getScrapersApi().lookupTikTokProfile(raw, { cookies: getCookiesForUrl('https://www.tiktok.com/'), transport });
         if (!res?.ok) {
           out.innerHTML = `
             <div class="hairline-list">
               <div class="hairline-row hairline-row--wrap">
                 <span class="tiny">${escapeHtml(res?.error || 'Lookup failed')}</span>
-                <button type="button" class="btn btn--sm" id="t-tt-sniff">Open in Live Sniffer</button>
+                <button type="button" class="btn btn--sm" id="t-tt-sniff">Open in Home / Sniffer</button>
               </div>
             </div>
           `;
@@ -579,25 +592,26 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
 
               <div class="cluster">
                 ${res.formats?.[0] ? `<button type="button" class="btn btn--sm btn--primary" id="t-tt-save-av">Save HD Avatar</button>` : ''}
+                ${profileUrl ? `<button type="button" class="btn btn--sm" id="t-tt-open-feed">Open Paginated Feed</button>` : ''}
                 ${p.bio ? `<button type="button" class="btn btn--sm" id="t-tt-copy-bio">Copy Bio</button>` : ''}
-                ${profileUrl ? `<a class="btn btn--sm" data-tt-ext="1" href="${escapeHtml(profileUrl)}" target="_blank" rel="noopener noreferrer">Open Profile</a>` : ''}
-                ${profileUrl ? `<button type="button" class="btn btn--sm" id="t-tt-sniff-vid">${iconSvg('sniffer', 14)} Sniff Videos</button>` : ''}
+                ${profileUrl ? `<button type="button" class="btn btn--sm" id="t-tt-sniff-vid">${iconSvg('sniffer', 14)} Auto-Grab</button>` : ''}
               </div>
             </div>
           </div>
         `;
         const avatarEl = out.querySelector('#t-tt-avatar');
-        if (avatarEl && avatarUrl) attachImageFallback(avatarEl, avatarUrl, profileUrl);
+        if (avatarEl && avatarUrl) attachImageFallback(avatarEl, avatarUrl, profileUrl, { compactLabel: true });
         out.querySelector('#t-tt-save-av')?.addEventListener('click', () => {
           downloadManager.enqueue(res, res.formats[0]);
           toast('Saving HD avatar...');
         });
+        out.querySelector('#t-tt-open-feed')?.addEventListener('click', () => options.onExtractUrl?.(profileUrl));
         out.querySelector('#t-tt-copy-bio')?.addEventListener('click', async () => {
           const ok = await writeClipboardText(p.bio);
           toast(ok ? 'Bio copied.' : 'Clipboard unavailable.', ok ? 'info' : 'error');
         });
         out.querySelector('#t-tt-sniff-vid')?.addEventListener('click', async () => {
-          const sn = await openLiveSniffer(profileUrl);
+          const sn = await openSniffer({ url: profileUrl, autoGrab: true });
           if (sn?.ok && sn?.streamUrl) {
             options.onExtractUrl?.(sn.streamUrl);
           } else if (sn?.webFallback) {
@@ -629,11 +643,11 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
             <button type="button" class="btn btn--sm" id="t-ms-paste">Paste</button>
           </div>
         </div>
-        <div class="cluster">
-          <button type="button" class="btn btn--primary" id="t-ms-native">Launch Live WebView Sniffer</button>
-          <button type="button" class="btn" id="t-ms-scan">Quick HTML Scan</button>
+        <div class="btn-pair-grid">
+          <button type="button" class="btn btn--primary" id="t-ms-native">${iconSvg('sniffer', 16)} Auto-Grab</button>
+          <button type="button" class="btn" id="t-ms-scan">${iconSvg('search', 16)} Quick Scan</button>
         </div>
-        <div id="t-ms-out" class="hairline-list"><div class="hairline-row tiny">Live WebView loads JS-rendered pages (TikTok, IG, Anime, Movies) and captures .mp4 / .m3u8 / .mpd streams while stripping ads.</div></div>
+        <div id="t-ms-out" class="hairline-list"><div class="hairline-row tiny">Live WebView loads JS-rendered pages and captures .mp4 / .m3u8 / .mpd streams while stripping ads.</div></div>
       </div>
     `;
     const urlInp = container.querySelector('#t-ms-url');
@@ -641,7 +655,7 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
 
     const launchNative = async () => {
       const url = urlInp.value.trim();
-      const res = await openLiveSniffer(url || 'https://');
+      const res = await openSniffer({ url: url || 'https://', autoGrab: true });
       if (res?.ok && res?.streamUrl) {
         toast('Stream captured! Loading in Home...');
         options.onExtractUrl?.(res.streamUrl);
@@ -657,12 +671,17 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       const out = container.querySelector('#t-ms-out');
       out.innerHTML = '<div class="hairline-row tiny">Scanning streams...</div>';
       try {
+        const ck = getCookiesForUrl(url);
         const res = await getScrapersApi().extract(url, {
           allowAdult,
           waguriEnabled: Boolean(settings.waguriEnabled && settings.waguriUrl),
           waguriUrl: settings.waguriUrl,
           companionUrl: settings.companionUrl,
-          cookies: getCookiesForUrl(url)
+          cookies: ck,
+          cookieHeader: ck,
+          cookiesByDomain: getCookiesMap(),
+          nativeEngine: getVexzhaEngine(),
+          transport
         });
         const cleanFormats = (res.formats || []).filter((f) => !isTrackerBlocked(f.url));
         out.innerHTML = cleanFormats.length
@@ -672,7 +691,9 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
                 <button type="button" class="btn btn--sm btn--primary" data-sn-dl="${idx}">Save</button>
               </div>
             `).join('')
-          : `<div class="hairline-row hairline-row--wrap"><span class="tiny">${escapeHtml(res.error || 'No direct stream found statically.')}</span><button type="button" class="btn btn--sm btn--primary" id="t-ms-retry-wv">Open WebView Sniffer</button></div>`;
+          : (res.code === 'ADULT_GATE_REQUIRED'
+              ? `<div class="hairline-row"><span class="tiny">This domain is not supported.</span></div>`
+              : `<div class="hairline-row hairline-row--wrap"><span class="tiny">${escapeHtml(res.error || 'No direct stream found statically.')}</span><button type="button" class="btn btn--sm btn--primary" id="t-ms-retry-wv">Open WebView Sniffer</button></div>`);
         out.querySelector('#t-ms-retry-wv')?.addEventListener('click', launchNative);
         out.querySelectorAll('[data-sn-dl]').forEach((b) => {
           b.addEventListener('click', () => {
@@ -768,12 +789,12 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
         </div>
         <div class="cluster">
           <button type="button" class="btn btn--sm btn--primary" id="t-cs-decode">Decode Share</button>
-          <button type="button" class="btn btn--sm" id="t-dg-probe">Check Optional Sidecars</button>
+          <button type="button" class="btn btn--sm" id="t-dg-probe">Check Engines &amp; Sidecars</button>
           <button type="button" class="btn btn--sm" id="t-dg-dump">Dump Crash Log</button>
         </div>
         <div class="hairline-list" id="t-dg-out">
-          <div class="hairline-row"><span>Version</span><span class="pill mono">0.2.0-alpha.3</span></div>
-          <div class="hairline-row"><span>Native Android/iOS Bridge</span><span class="pill ${hasNative ? 'pill--ok' : ''}">${hasNative ? 'Active' : 'Web Mode'}</span></div>
+          <div class="hairline-row"><span>Version</span><span class="pill mono">${escapeHtml(APP_VERSION)}</span></div>
+          <div class="hairline-row"><span>Native Bridge</span><span class="pill ${hasNative ? 'pill--ok' : ''}">${hasNative ? 'Active' : 'Web Mode'}</span></div>
         </div>
         <div id="t-dg-saved"></div>
       </div>
@@ -794,9 +815,11 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
       out.querySelector('#t-cs-ext')?.addEventListener('click', () => options.onExtractUrl?.(txt));
     });
     container.querySelector('#t-dg-probe').addEventListener('click', async () => {
-      const wagOk = settings.waguriUrl ? await new (getScrapersApi().CloakWaguriClient)({ baseUrl: settings.waguriUrl }).health() : { ok: false };
-      const compOk = settings.companionUrl ? await new (getScrapersApi().CompanionClient)({ baseUrl: settings.companionUrl, pin: settings.companionPin }).health() : { ok: false };
+      const eng = await getEngineStatus();
+      const wagOk = settings.waguriUrl ? await new (getScrapersApi().CloakWaguriClient)({ baseUrl: settings.waguriUrl, transport }).health() : { ok: false };
+      const compOk = settings.companionUrl ? await new (getScrapersApi().CompanionClient)({ baseUrl: settings.companionUrl, pin: settings.companionPin, transport }).health() : { ok: false };
       out.innerHTML = `
+        <div class="hairline-row"><span>Embedded yt-dlp / gallery-dl</span><span class="pill ${eng?.engines?.ytDlp ? 'pill--ok' : ''}">${eng?.engines?.ytDlp ? 'Ready' : 'JS Fast-Path Only'}</span></div>
         <div class="hairline-row"><span>Cloak-Waguri</span><span class="pill ${wagOk.ok ? 'pill--ok' : ''}">${wagOk.ok ? 'Connected' : 'Off / Unreachable'}</span></div>
         <div class="hairline-row"><span>Companion Server</span><span class="pill ${compOk.ok ? 'pill--ok' : ''}">${compOk.ok ? 'Connected' : 'Off / Unreachable'}</span></div>
       `;
@@ -808,7 +831,7 @@ export function renderNetworkTool(toolId, container, toast, options = {}) {
         renderSavedBanner(savedSlot, { filename: 'Diagnostic Report', displayPath: d.path, uri: d.path, mime: 'text/plain' });
         return toast(`Saved diagnostic log: ${d.path}`);
       }
-      const payload = JSON.stringify({ version: '0.2.0-alpha.3', ua: navigator.userAgent, time: new Date().toISOString(), platforms: getScrapersApi()?.PLATFORM_CATALOG?.length || 72 }, null, 2);
+      const payload = JSON.stringify({ version: APP_VERSION, ua: navigator.userAgent, time: new Date().toISOString(), platforms: getScrapersApi()?.PLATFORM_CATALOG?.length || 72 }, null, 2);
       const saved = await saveBytesToDevice(new TextEncoder().encode(payload), `vexzha-diag-${Date.now()}.txt`, 'text/plain', settings.storageFolder, { saveToPhotos: false, notify: true });
       renderSavedBanner(savedSlot, saved);
       toast('Exported diagnostic log.');

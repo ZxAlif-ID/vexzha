@@ -1,3 +1,5 @@
+import { resolveCookieHeader } from './normalize.js';
+
 export const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36';
 
@@ -86,9 +88,11 @@ export function sniffMediaType(bytes, contentType = '') {
 export async function httpRequest(url, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
   const timeoutMs = options.timeoutMs || 15000;
+  const resolvedCookie = resolveCookieHeader(url, options);
   const rawHeaders = {
     'User-Agent': options.mobile ? MOBILE_USER_AGENT : DEFAULT_USER_AGENT,
     'Accept-Language': 'en-US,en;q=0.9',
+    ...(resolvedCookie ? { Cookie: resolvedCookie } : {}),
     ...(options.headers || {})
   };
   const headers = {};

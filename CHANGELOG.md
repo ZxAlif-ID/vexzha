@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
+### Added
+
+- **Liquid Glass `FloatingPillNavBar` & Live Theme Studio:** Lifted edge-to-edge pill dock with continuous sliding glass capsule, `1px` specular gradient border, tap + RTL-aware horizontal drag, stacked `ThemeChangeBar` (`Discard` / `Save Theme`), and `<= 600ms` confirmation overlay.
+- **Modular Android Transfer Architecture & Foreground Service Hardening:** Introduced JVM-testable `JobRegistry`, `Sanitizer`, `PayloadSniffer`, `RouteDecider`, `FfmpegRunner`, and `Publisher` modules with Q+ `MediaStore` `IS_PENDING` / `Documents/Vexzha` support, unified `NOTIF_ID 4401` progress notification (`FOREGROUND_SERVICE_TYPE_DATA_SYNC`), full-tree `ACTION_CANCEL`, and JUnit4 CI test coverage (`testDebugUnitTest`).
+- **Download State Machine, Configure Sheet & Browser Simulator:** Added JS `DownloadManager` reconciliation with `@capacitor/network` Wi-Fi/cellular guards, Seal-style split preset/configure sheet, Mori floating active-only `DownloadBubble`, redacted error reports, interactive Web Simulator (`nativeSimulator.js`), and calm single-line Library/Settings UX.
+
+### Fixed
+
+- Fixed `PdfRenderer.Page` `IllegalStateException` dimension caching across PDF tools (`VexzhaMediaPlugin`), Opus -> AAC FFmpeg mux fallback, single FGS state observer deduplication, active `bootSweep` gating, `VexzhaEnginePlugin` option forwarding (`cookieHeader`, `useAria2c`, `embedSubs`, `embedThumb`, `--no-playlist`), `ShareActivity` interaction shim, iOS sniffer dismissal & thumbnail generation, Library zero-CLS tab switching, and CLI WebM `-movflags` mux flag.
+
 ## [0.2.0-alpha.3] - 2026-12-16
 
 ### Added

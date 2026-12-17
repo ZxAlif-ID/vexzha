@@ -42,6 +42,8 @@
 	<string>Unlock Vexzha Private Vault and hidden media items with Face ID.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save extracted photos and videos directly to your iOS Photos library.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Select photos and videos from your iOS Photos library for local studio tools.</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -69,5 +71,7 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<key>UIStatusBarStyle</key>
+	<string>UIStatusBarStyleDefault</string>
 </dict>
 </plist>

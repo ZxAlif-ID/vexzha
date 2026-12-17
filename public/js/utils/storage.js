@@ -2,10 +2,13 @@ const KEYS = {
   SETTINGS: 'vexzha_settings_v1',
   HISTORY: 'vexzha_history_v1',
   GALLERY: 'vexzha_gallery_v1',
+  QUEUE: 'vexzha_queue_v1',
   COUNTERS: 'vexzha_counters_v1',
   COOKIES: 'vexzha_cookies_v1',
   AGE_OK: 'vexzha_age_ok'
 };
+
+export const APP_VERSION = '0.3.0';
 
 export const MINERAL_PALETTES = [
   { id: 'monolith', name: 'Monolith' },
@@ -18,14 +21,46 @@ export const MINERAL_PALETTES = [
   { id: 'amber', name: 'Amber' }
 ];
 
+export const CORNER_STYLES = [
+  { id: 'rounded', label: 'Rounded', radiusPx: 26 },
+  { id: 'balanced', label: 'Balanced', radiusPx: 18 },
+  { id: 'crisp', label: 'Crisp', radiusPx: 12 }
+];
+
+export const ACCENT_INTENSITIES = [
+  { value: 0.72, label: 'Soft 0.72x' },
+  { value: 1.0, label: 'Standard 1.0x' },
+  { value: 1.28, label: 'Vibrant 1.28x' },
+  { value: 1.55, label: 'Bold 1.55x' }
+];
+
+export const NAV_LABEL_MODES = [
+  { id: 'always', label: 'Always' },
+  { id: 'selected', label: 'Selected Only' },
+  { id: 'never', label: 'Hidden' }
+];
+
 export const DEFAULT_SETTINGS = {
   theme: 'system', // system | light | dark
   oled: false,
   palette: 'monolith',
+  cornerStyle: 'rounded', // rounded (26) | balanced (18) | crisp (12)
+  accentIntensity: 1.0, // 0.72 | 1.0 | 1.28 | 1.55
+  navScale: 1.0, // 0.78..1.05
+  navLabelMode: 'always', // always | selected | never
+  reducedTransparency: false,
   lang: 'en',
   filenameTemplate: '{title}_{platform}_{quality}_{num}',
+  storageSubdir: 'Download/Vexzha',
+  storageTreeUri: '',
   storageFolder: 'Download/Vexzha',
   maxWorkers: 3,
+  wifiOnly: false,
+  confirmCellular: true,
+  rememberConfigure: false,
+  defaultEmbedSubs: false,
+  defaultEmbedThumb: true,
+  defaultUseAria2: true,
   autoClipboard: true,
   saveToPhotos: true,
   recentsPrivacy: true,
@@ -56,14 +91,62 @@ function writeJson(key, value) {
   } catch {}
 }
 
+function normalizeSettings(raw) {
+  const s = { ...DEFAULT_SETTINGS, ...raw };
+  s.maxWorkers = Math.max(1, Math.min(8, Number(s.maxWorkers) || 3));
+  s.navScale = Math.max(0.78, Math.min(1.05, Number(s.navScale) || 1.0));
+  const allowedIntensity = [0.72, 1.0, 1.28, 1.55];
+  const ai = Number(s.accentIntensity);
+  s.accentIntensity = allowedIntensity.includes(ai) ? ai : 1.0;
+  if (!['rounded', 'balanced', 'crisp'].includes(s.cornerStyle)) s.cornerStyle = 'rounded';
+  if (!['always', 'selected', 'never'].includes(s.navLabelMode)) s.navLabelMode = 'always';
+
+  // Separate SAF tree URI from relative storageSubdir
+  if (typeof s.storageFolder === 'string' && s.storageFolder.startsWith('content://')) {
+    if (!s.storageTreeUri) s.storageTreeUri = s.storageFolder;
+    s.storageFolder = s.storageSubdir && !s.storageSubdir.startsWith('content://')
+      ? s.storageSubdir
+      : 'Download/Vexzha';
+  }
+  if (!s.storageSubdir || s.storageSubdir.startsWith('content://')) {
+    s.storageSubdir = s.storageFolder && !s.storageFolder.startsWith('content://')
+      ? s.storageFolder
+      : 'Download/Vexzha';
+  }
+  s.storageFolder = s.storageSubdir;
+  return s;
+}
+
 export function getSettings() {
-  return { ...DEFAULT_SETTINGS, ...readJson(KEYS.SETTINGS, {}) };
+  return normalizeSettings(readJson(KEYS.SETTINGS, {}));
 }
 
 export function saveSettings(partial) {
-  const next = { ...getSettings(), ...partial };
+  const merged = { ...getSettings(), ...partial };
+  if (partial && 'storageSubdir' in partial && !('storageFolder' in partial)) {
+    merged.storageFolder = partial.storageSubdir;
+  } else if (partial && 'storageFolder' in partial && !('storageSubdir' in partial)) {
+    if (String(partial.storageFolder).startsWith('content://')) {
+      if (!('storageTreeUri' in partial)) merged.storageTreeUri = partial.storageFolder;
+      merged.storageFolder = merged.storageSubdir || 'Download/Vexzha';
+    } else {
+      merged.storageSubdir = partial.storageFolder;
+    }
+  }
+  const next = normalizeSettings(merged);
   writeJson(KEYS.SETTINGS, next);
   return next;
+}
+
+export function getPersistedQueue() {
+  const raw = readJson(KEYS.QUEUE, []);
+  return Array.isArray(raw) ? raw : [];
+}
+
+export function savePersistedQueue(tasks) {
+  const list = Array.isArray(tasks) ? tasks.slice(0, 200) : [];
+  writeJson(KEYS.QUEUE, list);
+  return list;
 }
 
 export function isAgeConfirmed() {
@@ -102,7 +185,7 @@ export function getGalleryItems() {
 
 export function addGalleryItem(item) {
   const list = getGalleryItems();
-  const next = [{ id: item.id || `gal_${Date.now()}`, favorite: false, createdAt: new Date().toISOString(), ...item }, ...list].slice(0, 400);
+  const next = [{ id: item.id || `gal_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, favorite: false, createdAt: new Date().toISOString(), ...item }, ...list].slice(0, 400);
   writeJson(KEYS.GALLERY, next);
   return next;
 }
@@ -127,6 +210,22 @@ export function nextPlatformCounter(platformKey) {
 
 export function getCookiesMap() {
   return readJson(KEYS.COOKIES, {});
+}
+
+export function setDomainCookie(domain, cookieStr) {
+  const clean = String(domain || '').toLowerCase().replace(/^www\./, '').trim();
+  if (!clean) return;
+  const map = getCookiesMap();
+  if (cookieStr) map[clean] = String(cookieStr).trim();
+  else delete map[clean];
+  writeJson(KEYS.COOKIES, map);
+}
+
+export function removeDomainCookie(domain) {
+  const clean = String(domain || '').toLowerCase().replace(/^www\./, '').trim();
+  const map = getCookiesMap();
+  delete map[clean];
+  writeJson(KEYS.COOKIES, map);
 }
 
 export function saveNetscapeCookies(text) {

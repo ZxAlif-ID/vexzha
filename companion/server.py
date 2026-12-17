@@ -37,6 +37,21 @@ from engine import (  # noqa: E402
 REPO_ROOT = COMPANION_DIR.parent
 PUBLIC_DIR = (REPO_ROOT / "public").resolve()
 
+
+def _load_package_version() -> str:
+    pkg_file = REPO_ROOT / "package.json"
+    if pkg_file.is_file():
+        try:
+            ver = json.loads(pkg_file.read_text(encoding="utf-8")).get("version")
+            if isinstance(ver, str) and ver.strip():
+                return ver.strip()
+        except Exception:
+            pass
+    return "0.3.0"
+
+
+APP_VERSION = _load_package_version()
+
 PORT = int(os.environ.get("VEXZHA_PORT", "9090"))
 HOST = os.environ.get("VEXZHA_HOST", "0.0.0.0")
 MODE = os.environ.get("VEXZHA_MODE", "lan").strip().lower() or "lan"
@@ -65,7 +80,7 @@ MIME_OVERRIDES = {
 history_db = HistoryStore(DATA_DIR / "vexzha.db")
 tasks: dict[str, dict[str, Any]] = {}
 
-app = FastAPI(title="Vexzha Companion", version="0.2.0-alpha.2")
+app = FastAPI(title="Vexzha Companion", version=APP_VERSION)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -195,7 +210,7 @@ def health() -> dict[str, Any]:
     return {
         "ok": True,
         "service": "vexzha-companion",
-        "version": "0.2.0-alpha.2",
+        "version": APP_VERSION,
         "mode": MODE,
         "pin_required": bool(ACCESS_PIN),
     }
@@ -268,19 +283,49 @@ async def api_proxy(url: str, referer: str = "", request: Request = None) -> Res
         with urllib.request.urlopen(req, timeout=20) as resp:
             data = resp.read(6 * 1024 * 1024)
             ctype = resp.headers.get("Content-Type", "application/octet-stream")
-            return Response(content=data, status_code=resp.status, media_type=ctype)
+            out_headers: dict[str, str] = {
+                "Accept-Ranges": resp.headers.get("Accept-Ranges") or "bytes",
+            }
+            if resp.headers.get("Content-Range"):
+                out_headers["Content-Range"] = resp.headers["Content-Range"]
+            if resp.headers.get("Content-Length"):
+                out_headers["Content-Length"] = resp.headers["Content-Length"]
+            return Response(content=data, status_code=resp.status, media_type=ctype, headers=out_headers)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 
 
+def _unique_dest_path(base_dir: Path, filename: str) -> Path:
+    candidate = base_dir / filename
+    if not candidate.exists():
+        return candidate
+    stem = candidate.stem
+    suffix = candidate.suffix
+    idx = 2
+    while True:
+        cand = base_dir / f"{stem} ({idx}){suffix}"
+        if not cand.exists():
+            return cand
+        idx += 1
+
+
 def _run_download(task_id: str, url: str, dest: Path, meta: dict[str, Any]) -> None:
+    tmp_dest = dest.with_name(f".{dest.name}.{task_id[:8]}.tmp")
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        req_headers = {"User-Agent": "Mozilla/5.0"}
+        raw_hdrs = meta.get("headers")
+        if isinstance(raw_hdrs, dict):
+            for k, v in raw_hdrs.items():
+                if isinstance(k, str) and isinstance(v, str) and k.strip():
+                    req_headers[k.strip()] = v.replace("\r", "").replace("\n", "")
+        if meta.get("referer") and "Referer" not in req_headers and "referer" not in req_headers:
+            req_headers["Referer"] = str(meta["referer"])
+        req = urllib.request.Request(url, headers=req_headers)
         with urllib.request.urlopen(req, timeout=30) as resp:
             total = int(resp.headers.get("Content-Length") or 0)
             loaded = 0
             t0 = time.time()
-            with dest.open("wb") as fp:
+            with tmp_dest.open("wb") as fp:
                 while True:
                     chunk = resp.read(65536)
                     if not chunk:
@@ -296,7 +341,8 @@ def _run_download(task_id: str, url: str, dest: Path, meta: dict[str, Any]) -> N
                         "total": total,
                         "speed": f"{round(loaded / elapsed / 1024, 1)} KB/s",
                     })
-        tasks[task_id].update({"status": "done", "progress": 100.0, "filepath": str(dest)})
+        os.replace(tmp_dest, dest)
+        tasks[task_id].update({"status": "done", "progress": 100.0, "filepath": str(dest), "filename": dest.name})
         history_db.upsert_task({
             "task_id": task_id,
             "url": meta.get("sourceUrl", url),
@@ -309,6 +355,11 @@ def _run_download(task_id: str, url: str, dest: Path, meta: dict[str, Any]) -> N
             "is_adult": meta.get("isAdult", False),
         })
     except Exception as exc:
+        try:
+            if tmp_dest.exists():
+                tmp_dest.unlink()
+        except Exception:
+            pass
         tasks[task_id].update({"status": "error", "error": str(exc)})
 
 
@@ -321,10 +372,10 @@ async def api_download(request: Request) -> dict[str, Any]:
     task_id = str(uuid.uuid4())
     ext = sanitize_filename(str(body.get("ext") or "mp4"), "mp4")
     filename = sanitize_filename(str(body.get("title") or f"vexzha_{task_id[:8]}"), "vexzha") + f".{ext}"
-    dest = DOWNLOADS_DIR / filename
-    tasks[task_id] = {"task_id": task_id, "status": "downloading", "progress": 0.0, "filename": filename}
+    dest = _unique_dest_path(DOWNLOADS_DIR, filename)
+    tasks[task_id] = {"task_id": task_id, "status": "downloading", "progress": 0.0, "filename": dest.name}
     threading.Thread(target=_run_download, args=(task_id, url, dest, body), daemon=True).start()
-    return {"ok": True, "task_id": task_id, "status": "downloading", "filename": filename}
+    return {"ok": True, "task_id": task_id, "status": "downloading", "filename": dest.name}
 
 
 @app.get("/api/status/{task_id}")

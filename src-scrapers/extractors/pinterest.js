@@ -1,5 +1,65 @@
-import { buildErrorResult, buildMediaResult, decodeHtmlEntities, extractBalancedJson } from '../core/normalize.js';
+import { buildErrorResult, buildMediaResult, buildProfileFeedResult, decodeHtmlEntities, extractBalancedJson } from '../core/normalize.js';
 import { isWafChallenge } from '../core/httpClient.js';
+
+export function isPinterestProfileUrl(url) {
+  try {
+    const u = new URL(url);
+    if (u.hostname.includes('pin.it')) return false;
+    const p = u.pathname.replace(/\/+$/, '');
+    if (!p || p === '/' || /^\/(?:pin|search|ideas|today)\b/i.test(p)) return false;
+    return /^\/[A-Za-z0-9._-]+(?:\/_?(?:pins|saved|created|boards|[A-Za-z0-9_-]+))?$/.test(p);
+  } catch {
+    return false;
+  }
+}
+
+export async function extractPinterestProfile(url, opts = {}, ctx = {}) {
+  const target = url.includes('pin.it') ? await ctx.resolveRedirects(url) : url;
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const offset = opts.cursor ? Math.max(0, Number(opts.cursor) || 0) : (page - 1) * pageSize;
+  const handle = new URL(target).pathname.split('/').filter(Boolean)[0] || 'pinterest';
+
+  const res = await ctx.fetchText(target);
+  const imgMatches = [...(res.body || '').matchAll(/https:\/\/i\.pinimg\.com\/(?:originals|736x|564x)\/([a-zA-Z0-9/_-]+\.(?:jpg|jpeg|png|webp))/gi)];
+  const seen = new Set();
+  const mapped = [];
+  for (const m of imgMatches) {
+    const orig = `https://i.pinimg.com/originals/${m[1]}`;
+    if (seen.has(orig)) continue;
+    seen.add(orig);
+    mapped.push({
+      id: String(mapped.length),
+      url: orig,
+      title: `Pin ${mapped.length + 1}`,
+      thumbnail: orig,
+      duration: 0,
+      mediaType: 'image',
+      downloadUrl: orig,
+      stats: {}
+    });
+  }
+
+  const sliced = mapped.slice(offset, offset + pageSize);
+  const hasMore = offset + pageSize < mapped.length;
+  return buildProfileFeedResult({
+    engine: sliced.length ? 'pinterest_profile_direct' : 'pinterest_profile_gated',
+    platform: 'Pinterest',
+    platformKey: 'pinterest',
+    url: target,
+    title: `@${handle}`,
+    author: handle,
+    handle: `@${handle}`,
+    page,
+    pageSize,
+    hasMore,
+    nextCursor: hasMore ? String(offset + pageSize) : null,
+    items: sliced,
+    needsCookies: sliced.length === 0,
+    engineFallback: 'gallery-dl',
+    warnings: sliced.length ? [] : ['Pinterest profile/board feed requires Cookie Profile sign-in or gallery-dl.']
+  });
+}
 
 export function parsePinterestHtml(html, sourceUrl) {
   const items = [];
@@ -83,6 +143,9 @@ export function parsePinterestHtml(html, sourceUrl) {
 
 export async function extractPinterest(url, ctx) {
   const target = url.includes('pin.it') ? await ctx.resolveRedirects(url) : url;
+  if (isPinterestProfileUrl(target)) {
+    return extractPinterestProfile(target, { page: 1, pageSize: 8 }, ctx);
+  }
   let res = await ctx.fetchText(target);
   let parsed = parsePinterestHtml(res.body, target);
 
@@ -92,5 +155,10 @@ export async function extractPinterest(url, ctx) {
   }
   if (parsed) return parsed;
 
-  return buildErrorResult(target, 'Pinterest pin or board could not be extracted', { platform: 'Pinterest', platformKey: 'pinterest' });
+  return buildErrorResult(target, 'Pinterest pin or board could not be extracted', {
+    platform: 'Pinterest',
+    platformKey: 'pinterest',
+    needsCookies: true,
+    engineFallback: 'gallery-dl'
+  });
 }

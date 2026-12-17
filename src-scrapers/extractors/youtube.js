@@ -1,10 +1,19 @@
-import { buildErrorResult, buildMediaResult, decodeHtmlEntities, extractBalancedJson } from '../core/normalize.js';
+import {
+  buildErrorResult,
+  buildMediaResult,
+  buildProfileFeedResult,
+  decodeHtmlEntities,
+  extractBalancedJson,
+  parseDurationSeconds,
+  parseHumanCount
+} from '../core/normalize.js';
 import { isWafChallenge } from '../core/httpClient.js';
 
 function runsToText(obj) {
   if (!obj) return '';
   if (typeof obj.simpleText === 'string') return obj.simpleText;
   if (Array.isArray(obj.runs)) return obj.runs.map((r) => r.text || '').join('');
+  if (typeof obj.content === 'string') return obj.content;
   return '';
 }
 
@@ -13,8 +22,8 @@ function bestThumb(thumbs) {
   const sorted = [...thumbs].sort((a, b) => ((b.width || 0) * (b.height || 0)) - ((a.width || 0) * (a.height || 0)));
   let url = sorted[0]?.url || '';
   if (url.startsWith('//')) url = 'https:' + url;
-  if ((url.includes('yt3.ggpht.com') || url.includes('yt3.googleusercontent.com') || url.includes('lh3.googleusercontent.com')) && /=s\d+/.test(url)) {
-    url = url.replace(/=s\d+[^?&#]*/, '=s0');
+  if ((url.includes('yt3.ggpht.com') || url.includes('yt3.googleusercontent.com') || url.includes('lh3.googleusercontent.com')) && /=[swh]\d+/.test(url)) {
+    url = url.replace(/=[swh]\d+[^?&#]*/, '=s0');
   }
   return url;
 }
@@ -38,6 +47,11 @@ export function isYouTubeCommunityPostUrl(url) {
   return /youtube\.com\/(?:post\/|channel\/[^/]+\/community|@[^/]+\/community|c\/[^/]+\/community)/i.test(url);
 }
 
+export function isYouTubeProfileUrl(url) {
+  if (isYouTubeCommunityPostUrl(url)) return false;
+  return /youtube\.com\/(?:@[^/?#]+|channel\/UC[A-Za-z0-9_-]+|c\/[^/?#]+|user\/[^/?#]+)(?:\/(?:videos|shorts|streams|featured)?)?(?:\?.*)?$/i.test(String(url || '').trim());
+}
+
 export function extractYouTubeVideoId(url) {
   const m =
     /[?&]v=([A-Za-z0-9_-]{11})/.exec(url) ||
@@ -49,26 +63,129 @@ export function extractYouTubeVideoId(url) {
 function parseStreamingFormats(streaming) {
   const formats = [];
   if (!streaming) return formats;
-  const combined = [...(streaming.formats || []), ...(streaming.adaptiveFormats || [])];
-  for (const f of combined) {
-    if (!f.url) continue;
-    const isAudio = String(f.mimeType || '').startsWith('audio/');
-    const isVideo = String(f.mimeType || '').startsWith('video/');
-    const extMatch = /\/([a-z0-9]+)/i.exec(f.mimeType || '');
-    const ext = extMatch ? extMatch[1].replace('mp4', isAudio ? 'm4a' : 'mp4') : (isAudio ? 'm4a' : 'mp4');
+
+  const progressive = Array.isArray(streaming.formats) ? streaming.formats : [];
+  const adaptive = Array.isArray(streaming.adaptiveFormats) ? streaming.adaptiveFormats : [];
+
+  const audioCandidates = [];
+  for (const f of adaptive) {
+    if (!f?.url) continue;
+    const mimeRaw = String(f.mimeType || '');
+    if (!mimeRaw.startsWith('audio/')) continue;
+    const mime = mimeRaw.split(';')[0].trim().toLowerCase();
+    const extMatch = /\/([a-z0-9]+)/i.exec(mime);
+    const ext = extMatch ? extMatch[1].replace('mp4', 'm4a') : 'm4a';
+    audioCandidates.push({
+      id: String(f.itag || `aud_${audioCandidates.length}`),
+      url: f.url,
+      mime,
+      ext,
+      bitrate: Number(f.bitrate) || 0,
+      filesize: Number(f.contentLength) || 0
+    });
+  }
+  audioCandidates.sort((a, b) => b.bitrate - a.bitrate);
+
+  const bestM4a = audioCandidates.find((a) => a.mime.includes('mp4') || a.ext === 'm4a') || null;
+  const bestWebm = audioCandidates.find((a) => a.mime.includes('webm') || a.ext === 'opus' || a.ext === 'webm') || null;
+  const bestAnyAudio = bestM4a || bestWebm || audioCandidates[0] || null;
+
+  for (const f of progressive) {
+    if (!f?.url) continue;
+    const mimeRaw = String(f.mimeType || '');
+    const mime = mimeRaw.split(';')[0].trim() || 'video/mp4';
+    const isAudio = mime.startsWith('audio/');
+    const isVideo = mime.startsWith('video/') || !isAudio;
+    const extMatch = /\/([a-z0-9]+)/i.exec(mime);
+    const ext = extMatch ? extMatch[1].replace('mp4', isAudio ? 'm4a' : 'mp4') : 'mp4';
     formats.push({
       id: String(f.itag || formats.length),
-      label: isAudio ? `Audio ${Math.round((f.bitrate || 128000) / 1000)}kbps` : `${f.qualityLabel || f.quality || 'Video'} (${ext.toUpperCase()})`,
+      label: isAudio
+        ? `Audio Only (${ext.toUpperCase()} ${Math.round((f.bitrate || 128000) / 1000)}kbps)`
+        : `${f.qualityLabel || f.quality || 'Video'} (${ext.toUpperCase()})`,
+      type: isAudio ? 'audio' : 'video',
       ext,
-      mime: String(f.mimeType || '').split(';')[0],
+      mime,
       quality: f.qualityLabel || (isAudio ? 'audio' : 'video'),
-      bitrate: f.bitrate || 0,
+      bitrate: Number(f.bitrate) || 0,
       filesize: Number(f.contentLength) || 0,
       url: f.url,
       hasVideo: isVideo,
-      hasAudio: isAudio || Boolean(f.audioQuality)
+      hasAudio: true,
+      needsMux: false
     });
   }
+
+  for (const f of adaptive) {
+    if (!f?.url) continue;
+    const mimeRaw = String(f.mimeType || '');
+    const mime = mimeRaw.split(';')[0].trim() || 'video/mp4';
+    const isAudio = mime.startsWith('audio/');
+    const isVideo = mime.startsWith('video/');
+    const extMatch = /\/([a-z0-9]+)/i.exec(mime);
+    const ext = extMatch ? extMatch[1].replace('mp4', isAudio ? 'm4a' : 'mp4') : (isAudio ? 'm4a' : 'mp4');
+
+    if (isAudio) {
+      const kbps = Math.round((Number(f.bitrate) || 128000) / 1000);
+      formats.push({
+        id: String(f.itag || formats.length),
+        type: 'audio',
+        label: `Audio Only (${ext.toUpperCase()} ${kbps}kbps)`,
+        ext,
+        mime,
+        quality: `${kbps}kbps`,
+        bitrate: Number(f.bitrate) || 0,
+        filesize: Number(f.contentLength) || 0,
+        url: f.url,
+        hasVideo: false,
+        hasAudio: true,
+        needsMux: false
+      });
+    } else if (isVideo) {
+      const hasInlineAudio = Boolean(f.audioQuality);
+      const paired = !hasInlineAudio
+        ? ((ext === 'mp4' ? bestM4a : bestWebm) || bestAnyAudio)
+        : null;
+      const needsMux = Boolean(paired);
+      const qLabel = f.qualityLabel || (f.height ? `${f.height}p` : f.quality || 'HD');
+      formats.push({
+        id: String(f.itag || formats.length),
+        type: 'video',
+        label: needsMux
+          ? `${qLabel} (${ext.toUpperCase()} + Audio Mux)`
+          : `${qLabel} (${ext.toUpperCase()})`,
+        ext,
+        mime,
+        quality: qLabel,
+        bitrate: Number(f.bitrate) || 0,
+        filesize: Number(f.contentLength) || 0,
+        url: f.url,
+        hasVideo: true,
+        hasAudio: hasInlineAudio || needsMux,
+        needsMux,
+        ...(needsMux ? {
+          audioUrl: paired.url,
+          audioMime: paired.mime,
+          audioExt: paired.ext,
+          audioBitrate: paired.bitrate
+        } : {})
+      });
+    }
+  }
+
+  formats.sort((a, b) => {
+    const rank = (f) => (f.hasVideo && f.hasAudio ? 0 : f.hasVideo ? 1 : 2);
+    const rDiff = rank(a) - rank(b);
+    if (rDiff !== 0) return rDiff;
+    if (a.hasVideo && b.hasVideo) {
+      const qA = parseInt(a.quality, 10) || 0;
+      const qB = parseInt(b.quality, 10) || 0;
+      if (qB !== qA) return qB - qA;
+      if (Boolean(a.needsMux) !== Boolean(b.needsMux)) return a.needsMux ? 1 : -1;
+    }
+    return (b.bitrate || 0) - (a.bitrate || 0);
+  });
+
   return formats;
 }
 
@@ -107,15 +224,6 @@ async function fetchInnerTubeStreams(videoId, apiKey, ctx) {
     if (res.ok && res.data?.streamingData) {
       const fmts = parseStreamingFormats(res.data.streamingData);
       if (fmts.length) {
-        fmts.sort((a, b) => {
-          const rank = (f) => (f.hasVideo && f.hasAudio ? 0 : f.hasVideo ? 1 : 2);
-          const diff = rank(a) - rank(b);
-          if (diff !== 0) return diff;
-          const qA = parseInt(a.quality, 10) || 0;
-          const qB = parseInt(b.quality, 10) || 0;
-          if (qB !== qA) return qB - qA;
-          return (b.bitrate || 0) - (a.bitrate || 0);
-        });
         return { formats: fmts, details: res.data.videoDetails };
       }
     }
@@ -239,6 +347,160 @@ export function parseYouTubeCommunityHtml(html, sourceUrl) {
   });
 }
 
+function parseYouTubeRssXml(xml, sourceUrl, opts = {}) {
+  const text = String(xml || '');
+  if (!text.includes('<entry>')) return null;
+
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const offset = opts.cursor ? Math.max(0, Number(opts.cursor) || 0) : (page - 1) * pageSize;
+
+  const chName = decodeHtmlEntities((/<author>\s*<name>([^<]+)<\/name>/i.exec(text) || /<title>([^<]+)<\/title>/i.exec(text))?.[1] || 'YouTube Channel');
+  const chId = (/<yt:channelId>([^<]+)<\/yt:channelId>/i.exec(text)?.[1] || '').trim();
+  const entries = [...text.matchAll(/<entry>([\s\S]*?)<\/entry>/gi)];
+  const allItems = entries.map((m) => {
+    const block = m[1];
+    const vidId = (/<yt:videoId>([^<]+)<\/yt:videoId>/i.exec(block)?.[1] || '').trim();
+    const title = decodeHtmlEntities(/<title>([^<]+)<\/title>/i.exec(block)?.[1] || 'YouTube Video');
+    const thumb = /<media:thumbnail[^>]+url=["']([^"']+)["']/i.exec(block)?.[1] || (vidId ? `https://i.ytimg.com/vi/${vidId}/hqdefault.jpg` : '');
+    const views = Number(/<media:statistics[^>]+views=["'](\d+)["']/i.exec(block)?.[1] || 0);
+    return {
+      id: vidId || String(Math.random()).slice(2, 10),
+      url: vidId ? `https://www.youtube.com/watch?v=${vidId}` : sourceUrl,
+      title,
+      thumbnail: thumb,
+      duration: 0,
+      mediaType: 'video',
+      downloadUrl: '',
+      stats: { views }
+    };
+  }).filter((it) => it.url);
+
+  if (!allItems.length) return null;
+
+  const sliced = allItems.slice(offset, offset + pageSize);
+  const hasMore = offset + pageSize < allItems.length;
+  return buildProfileFeedResult({
+    engine: 'youtube_rss_feed',
+    platform: 'YouTube',
+    platformKey: 'youtube',
+    url: sourceUrl,
+    title: chName,
+    author: chName,
+    handle: chId ? `@${chId}` : '',
+    avatar: '',
+    bio: '',
+    stats: { posts: allItems.length },
+    page,
+    pageSize,
+    hasMore,
+    nextCursor: hasMore ? String(offset + pageSize) : null,
+    items: sliced
+  });
+}
+
+export function parseYouTubeChannelHtml(html, sourceUrl, opts = {}) {
+  const initialData = extractBalancedJson(html, /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*/);
+  if (!initialData) return null;
+
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const offset = opts.cursor ? Math.max(0, Number(opts.cursor) || 0) : (page - 1) * pageSize;
+
+  const meta = initialData?.metadata?.channelMetadataRenderer || {};
+  const c4 = initialData?.header?.c4TabbedHeaderRenderer || {};
+  const pageHeader = initialData?.header?.pageHeaderRenderer?.content?.pageHeaderViewModel || {};
+  const author = meta.title || c4.title || runsToText(pageHeader.title?.dynamicTextViewModel?.text) || 'YouTube Channel';
+  const bio = meta.description || '';
+  const avatar = bestThumb(meta.avatar?.thumbnails || c4.avatar?.thumbnails || pageHeader.image?.decoratedAvatarViewModel?.avatar?.avatarViewModel?.image?.sources);
+  const handleMatch = /youtube\.com\/(@[^/?#]+)/i.exec(meta.vanityChannelUrl || sourceUrl);
+  const handle = handleMatch ? handleMatch[1] : '';
+  const subText = runsToText(c4.subscriberCountText) || '';
+  const followers = parseHumanCount(subText);
+
+  const seenIds = new Set();
+  const rawVideos = [
+    ...findRenderers(initialData, 'videoRenderer'),
+    ...findRenderers(initialData, 'gridVideoRenderer')
+  ];
+  const allItems = [];
+  for (const v of rawVideos) {
+    const vidId = v?.videoId;
+    if (!vidId || seenIds.has(vidId)) continue;
+    seenIds.add(vidId);
+    allItems.push({
+      id: vidId,
+      url: `https://www.youtube.com/watch?v=${vidId}`,
+      title: runsToText(v.title) || 'YouTube Video',
+      thumbnail: bestThumb(v.thumbnail?.thumbnails) || `https://i.ytimg.com/vi/${vidId}/hqdefault.jpg`,
+      duration: parseDurationSeconds(runsToText(v.lengthText)),
+      mediaType: 'video',
+      downloadUrl: '',
+      stats: {
+        views: parseHumanCount(runsToText(v.viewCountText || v.shortViewCountText))
+      }
+    });
+  }
+
+  if (!allItems.length && !meta.title && !c4.title) return null;
+
+  const sliced = allItems.slice(offset, offset + pageSize);
+  const hasMore = offset + pageSize < allItems.length;
+  return buildProfileFeedResult({
+    engine: 'youtube_channel_feed',
+    platform: 'YouTube',
+    platformKey: 'youtube',
+    url: meta.channelUrl || sourceUrl,
+    title: handle ? `${author} (${handle})` : author,
+    author,
+    handle,
+    avatar,
+    bio,
+    stats: { followers, posts: allItems.length },
+    page,
+    pageSize,
+    hasMore,
+    nextCursor: hasMore ? String(offset + pageSize) : null,
+    items: sliced
+  });
+}
+
+export async function extractYouTubeProfileFeed(url, opts = {}, ctx = {}) {
+  const page = Math.max(1, Number(opts.page) || 1);
+  const pageSize = Math.max(1, Number(opts.pageSize) || 8);
+  const cleanBase = url.split('?')[0].replace(/\/+(?:videos|shorts|streams|featured)?$/i, '');
+  const videosUrl = `${cleanBase}/videos`;
+
+  const res = await ctx.fetchText(videosUrl, {
+    headers: { Cookie: ctx.cookies || 'SOCS=CAI; CONSENT=YES+cb.20210328-17-p0.en+FX+299' }
+  });
+  let feed = parseYouTubeChannelHtml(res.body, cleanBase, { page, pageSize, cursor: opts.cursor });
+
+  if (!feed || !feed.items.length) {
+    const channelIdM = /youtube\.com\/channel\/(UC[A-Za-z0-9_-]+)/i.exec(cleanBase) ||
+      /"(?:externalId|channelId)"\s*:\s*"(UC[A-Za-z0-9_-]+)"/.exec(res.body || '');
+    if (channelIdM) {
+      const rss = await ctx.fetchText(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelIdM[1]}`);
+      if (rss.ok && rss.body) {
+        const rssFeed = parseYouTubeRssXml(rss.body, cleanBase, { page, pageSize, cursor: opts.cursor });
+        if (rssFeed) {
+          if (feed) {
+            feed.items = rssFeed.items;
+            feed.hasMore = rssFeed.hasMore;
+            feed.nextCursor = rssFeed.nextCursor;
+            feed.stats.posts = Math.max(feed.stats.posts, rssFeed.stats.posts);
+          } else {
+            feed = rssFeed;
+          }
+        }
+      }
+    }
+  }
+
+  if (feed) return feed;
+  return buildErrorResult(url, 'Could not load YouTube channel videos feed', { platform: 'YouTube', platformKey: 'youtube' });
+}
+
 export async function extractYouTube(url, ctx) {
   if (isYouTubeCommunityPostUrl(url)) {
     const res = await ctx.fetchText(url, {
@@ -259,7 +521,10 @@ export async function extractYouTube(url, ctx) {
     const ogDesc = /<meta\s+(?:property="og:description"|name="description")\s+content="([^"]+)"/i.exec(res.body);
     const ogImg = /<meta\s+property="og:image"\s+content="([^"]+)"/i.exec(res.body);
     if (ogTitle || ogDesc || ogImg) {
-      const imgUrl = ogImg ? decodeHtmlEntities(ogImg[1]) : '';
+      let imgUrl = ogImg ? decodeHtmlEntities(ogImg[1]) : '';
+      if ((imgUrl.includes('yt3.ggpht.com') || imgUrl.includes('googleusercontent.com')) && /=[swh]\d+/.test(imgUrl)) {
+        imgUrl = imgUrl.replace(/=[swh]\d+[^?&#]*/, '=s0');
+      }
       return buildMediaResult({
         engine: 'youtube_community_og',
         platform: 'YouTube Community',
@@ -275,6 +540,10 @@ export async function extractYouTube(url, ctx) {
       });
     }
     return buildErrorResult(url, 'Could not parse YouTube Community Post metadata', { platform: 'YouTube Community', platformKey: 'youtube' });
+  }
+
+  if (isYouTubeProfileUrl(url)) {
+    return extractYouTubeProfileFeed(url, { page: 1, pageSize: 8 }, ctx);
   }
 
   const videoId = extractYouTubeVideoId(url);
@@ -307,7 +576,7 @@ export async function extractYouTube(url, ctx) {
 
   const warnings = [];
   if (!formats.length) {
-    warnings.push('Direct streams signature-protected; open Live Sniffer or connect Companion for full muxed streams.');
+    warnings.push('Direct streams signature-protected; open Live Sniffer or use Native Engine for full muxed streams.');
   }
 
   return buildMediaResult({

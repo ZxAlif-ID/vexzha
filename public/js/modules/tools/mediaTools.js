@@ -1,8 +1,14 @@
 import { formatBytes } from '../../utils/filename.js';
 import { getSettings } from '../../utils/storage.js';
-import { bytesToBase64, getVexzhaMedia, saveBytesToDevice } from '../../bridge/nativeBridge.js';
+import {
+  bytesToBase64,
+  compressVideo,
+  extractAudio,
+  muxVideoAudio,
+  saveBytesToDevice
+} from '../../bridge/nativeBridge.js';
 import { patchMediaDuration } from '../../utils/mp4Patcher.js';
-import { renderFileDropHtml, renderSavedBanner, wireFileDrop } from './fileDrop.js';
+import { readWebFileBytesCapped, renderFileDropHtml, renderSavedBanner, wireFileDrop } from './fileDrop.js';
 
 export function encodeWavPcm16(audioBuffer) {
   const numChannels = Math.min(2, audioBuffer.numberOfChannels || 1);
@@ -114,10 +120,11 @@ export function renderMediaTool(toolId, container, toast) {
       </div>
     `;
 
-    const fileInput = wireFileDrop(container, 't-img-file', async (files) => {
-      if (!isScrubber || !files[0]) return;
+    const fileDrop = wireFileDrop(container, 't-img-file', async (files) => {
+      if (!isScrubber || !files[0] || typeof files[0].arrayBuffer !== 'function') return;
       try {
-        const bytes = new Uint8Array(await files[0].arrayBuffer());
+        const bytes = await readWebFileBytesCapped(files[0]);
+        if (!bytes) return;
         const meta = inspectJpegMetadataMarkers(bytes);
         const c2pa = globalThis.VexzhaScrapers?.inspectExifC2pa?.(bytes, files[0].name);
         container.querySelector('#t-exif-report').innerHTML = `
@@ -132,16 +139,17 @@ export function renderMediaTool(toolId, container, toast) {
 
     container.querySelector('#t-img-run').addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
-      const file = fileInput.files?.[0];
+      const file = fileDrop.getFiles()[0];
       if (!file) return toast('Choose an image first.', 'error');
       const savedSlot = container.querySelector('#t-img-saved');
       btn.disabled = true;
       savedSlot.innerHTML = '';
       try {
-        const mime = isScrubber ? (file.type === 'image/png' ? 'image/png' : 'image/jpeg') : container.querySelector('#t-img-fmt').value;
+        const mime = isScrubber ? ((file.type || file.mime) === 'image/png' ? 'image/png' : 'image/jpeg') : container.querySelector('#t-img-fmt').value;
         const q = isScrubber ? 0.94 : Math.max(0.1, Math.min(1, Number(container.querySelector('#t-img-q').value) || 0.9));
         const maxDim = isScrubber ? 0 : Number(container.querySelector('#t-img-dim')?.value || 0);
-        const bmp = await createImageBitmap(file);
+        const imgSource = file.uri && !(file instanceof Blob) ? await (await fetch(globalThis.Capacitor?.convertFileSrc?.(file.uri) || file.uri)).blob() : file;
+        const bmp = await createImageBitmap(imgSource);
         const scale = maxDim > 0 ? Math.min(1, maxDim / Math.max(bmp.width || 1, bmp.height || 1)) : 1;
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(bmp.width * scale));
@@ -152,11 +160,9 @@ export function renderMediaTool(toolId, container, toast) {
         if (!blob) throw new Error('Image encoding failed for this format.');
         const outBytes = new Uint8Array(await blob.arrayBuffer());
         const ext = mime.split('/')[1].replace('jpeg', 'jpg');
-        const stem = file.name.replace(/\.[^.]+$/, '');
+        const stem = (file.name || 'image').replace(/\.[^.]+$/, '');
         const res = await saveBytesToDevice(outBytes, `${stem}_${isScrubber ? 'clean' : 'vexzha'}.${ext}`, mime, settings.storageFolder, { saveToPhotos: true, notify: true });
-        const pctDiff = file.size ? Math.round(((outBytes.length - file.size) / file.size) * 100) : 0;
-        const deltaNote = pctDiff < 0 ? `${pctDiff}% smaller` : `${canvas.width}x${canvas.height}`;
-        renderSavedBanner(savedSlot, res, deltaNote);
+        renderSavedBanner(savedSlot, res, `${canvas.width}x${canvas.height}`);
         toast(`Saved ${res.filename} (${formatBytes(outBytes.length)})`);
       } catch (err) {
         toast(err?.message || 'Image processing failed.', 'error');
@@ -174,50 +180,63 @@ export function renderMediaTool(toolId, container, toast) {
           id: 't-aud-file',
           label: 'Select video file (MP4, MOV, MKV, WebM)',
           accept: 'video/*',
-          hint: 'Pick video to strip audio'
+          hint: 'Pick video to extract audio'
         })}
+        <div>
+          <label class="field-label" for="t-aud-fmt">Target audio format (Native FFmpeg / MediaMuxer)</label>
+          <select class="field-select" id="t-aud-fmt">
+            <option value="m4a" selected>M4A (AAC Fast Copy / Encode)</option>
+            <option value="mp3">MP3 (320k Universal)</option>
+            <option value="flac">FLAC (Lossless)</option>
+          </select>
+        </div>
         <button type="button" class="btn btn--primary" id="t-aud-run">Extract Audio Track</button>
-        <div class="hairline-list"><div class="hairline-row tiny" id="t-aud-status">Ready (Native M4A on Android/iOS, WAV fallback in browser)</div></div>
+        <div class="hairline-list"><div class="hairline-row tiny" id="t-aud-status">Streams directly via native device media pipeline. Browser preview handles files up to 25 MB.</div></div>
         <div id="t-aud-saved"></div>
       </div>
     `;
-    const fileInput = wireFileDrop(container, 't-aud-file');
+    const fileDrop = wireFileDrop(container, 't-aud-file');
     container.querySelector('#t-aud-run').addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
-      const file = fileInput.files?.[0];
+      const file = fileDrop.getFiles()[0];
       if (!file) return toast('Select a video file first.', 'error');
       const status = container.querySelector('#t-aud-status');
       const savedSlot = container.querySelector('#t-aud-saved');
+      const format = container.querySelector('#t-aud-fmt').value || 'm4a';
       btn.disabled = true;
       savedSlot.innerHTML = '';
-      status.textContent = 'Decoding audio track...';
+      status.textContent = `Extracting ${format.toUpperCase()} audio track...`;
       let ctx = null;
       let nativeErr = '';
       try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const nativeMedia = getVexzhaMedia();
-        if (nativeMedia?.extractAudio && (file.path || bytes.length <= 48 * 1024 * 1024)) {
-          try {
-            const payload = file.path ? { path: file.path } : { base64: bytesToBase64(bytes), filename: file.name };
-            const out = await nativeMedia.extractAudio(payload);
-            if (out?.ok) {
-              status.textContent = `Saved ${out.filename}`;
-              renderSavedBanner(savedSlot, out);
-              toast('Native M4A extracted.');
-              return;
-            }
-          } catch (e) {
-            nativeErr = e?.message || '';
+        const uri = file.uri || file.path || '';
+        if (uri) {
+          const out = await extractAudio({ uri, path: uri, format, filename: file.name });
+          if (out?.ok) {
+            status.textContent = `Saved ${out.filename}`;
+            renderSavedBanner(savedSlot, out);
+            toast(`Extracted ${format.toUpperCase()} cleanly.`);
+            return;
           }
+          nativeErr = out?.error || '';
+        }
+
+        const bytes = await readWebFileBytesCapped(file);
+        const out = await extractAudio({ base64: bytesToBase64(bytes), filename: file.name, format });
+        if (out?.ok) {
+          status.textContent = `Saved ${out.filename}`;
+          renderSavedBanner(savedSlot, out);
+          toast(`Extracted ${format.toUpperCase()} natively.`);
+          return;
         }
         ctx = new AudioContext();
         const decoded = await ctx.decodeAudioData(bytes.buffer.slice(0));
         const wavBytes = encodeWavPcm16(decoded);
-        const outName = `${file.name.replace(/\.[^.]+$/, '')}.wav`;
+        const outName = `${(file.name || 'audio').replace(/\.[^.]+$/, '')}.wav`;
         const saved = await saveBytesToDevice(wavBytes, outName, 'audio/wav', settings.storageFolder, { saveToPhotos: false, notify: true });
         status.textContent = `Saved ${saved.filename} (${formatBytes(wavBytes.length)})`;
         renderSavedBanner(savedSlot, saved);
-        toast('Audio extracted cleanly.');
+        toast('Audio extracted cleanly (WAV fallback).');
       } catch (err) {
         const msg = nativeErr || err.message || 'Audio decode failed';
         status.textContent = msg;
@@ -252,39 +271,69 @@ export function renderMediaTool(toolId, container, toast) {
         ` : `
           <div class="stack-sm">
             <div>
-              <label class="field-label" for="t-vid-res">Resolution cap</label>
-              <select class="field-select" id="t-vid-res">
-                <option value="0">Original resolution</option>
-                <option value="1280" selected>720p HD (Balanced)</option>
-                <option value="854">480p SD (Compact)</option>
+              <label class="field-label" for="t-vid-mode">Operation</label>
+              <select class="field-select" id="t-vid-mode">
+                <option value="compress" selected>Compress Video (H.264 / HEVC)</option>
+                <option value="mux">Mux Video + Audio Track</option>
               </select>
             </div>
-            <div>
-              <label class="field-label" for="t-vid-mbps">Target bitrate (Mbps)</label>
-              <input class="field-input mono" id="t-vid-mbps" type="number" min="0.4" max="20" step="0.2" value="2.0">
+            <div id="t-vid-mux-wrap" hidden>
+              ${renderFileDropHtml({
+                id: 't-vid-aud-file',
+                label: 'Select audio track to mux (M4A, MP3, AAC)',
+                accept: 'audio/*',
+                hint: 'Pick audio file'
+              })}
             </div>
-            <label class="cluster tiny"><input type="checkbox" id="t-vid-remux"> Fast container remux only (no size change)</label>
+            <div id="t-vid-comp-opts" class="stack-sm">
+              <div>
+                <label class="field-label" for="t-vid-codec">Codec</label>
+                <select class="field-select" id="t-vid-codec">
+                  <option value="h264" selected>H.264 (Universal)</option>
+                  <option value="hevc">HEVC / H.265 (Smaller)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="t-vid-res">Resolution cap</label>
+                <select class="field-select" id="t-vid-res">
+                  <option value="0">Original resolution</option>
+                  <option value="1280" selected>720p HD (Balanced)</option>
+                  <option value="854">480p SD (Compact)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="t-vid-mbps">Target bitrate (Mbps)</label>
+                <input class="field-input mono" id="t-vid-mbps" type="number" min="0.4" max="20" step="0.2" value="2.0">
+              </div>
+              <label class="cluster tiny"><input type="checkbox" id="t-vid-remux"> Fast container remux only</label>
+            </div>
           </div>
         `}
-        <button type="button" class="btn btn--primary" id="t-vid-run">Process Video (Keep Audio)</button>
+        <button type="button" class="btn btn--primary" id="t-vid-run">Process Video</button>
         <div class="queue-track" id="t-vid-bar" hidden><div class="queue-fill" id="t-vid-fill" style="transform:scaleX(0);"></div></div>
-        <div class="hairline-list"><div class="hairline-row tiny" id="t-vid-status">Re-encodes frames &amp; audio track on-device with automatic duration patch.</div></div>
+        <div class="hairline-list"><div class="hairline-row tiny" id="t-vid-status">Streams directly via native device pipeline. Browser preview handles files up to 25 MB.</div></div>
         <div id="t-vid-saved"></div>
       </div>
     `;
-    const fileInput = wireFileDrop(container, 't-vid-file');
+    const fileDrop = wireFileDrop(container, 't-vid-file');
+    const audDrop = !isFps ? wireFileDrop(container, 't-vid-aud-file') : null;
+    const modeSel = container.querySelector('#t-vid-mode');
+    if (modeSel) {
+      modeSel.addEventListener('change', () => {
+        const isMux = modeSel.value === 'mux';
+        container.querySelector('#t-vid-mux-wrap').hidden = !isMux;
+        container.querySelector('#t-vid-comp-opts').hidden = isMux;
+      });
+    }
+
     container.querySelector('#t-vid-run').addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
-      const file = fileInput.files?.[0];
+      const file = fileDrop.getFiles()[0];
       if (!file) return toast('Pick a video file first.', 'error');
       const status = container.querySelector('#t-vid-status');
       const bar = container.querySelector('#t-vid-bar');
       const fill = container.querySelector('#t-vid-fill');
       const savedSlot = container.querySelector('#t-vid-saved');
-      const fps = isFps ? Number(container.querySelector('#t-vid-fps').value) : 30;
-      const maxWidth = isFps ? 1280 : (Number(container.querySelector('#t-vid-res')?.value) || 0);
-      const mbps = isFps ? 4.0 : Number(container.querySelector('#t-vid-mbps').value || 2.0);
-      const remuxOnly = Boolean(container.querySelector('#t-vid-remux')?.checked);
 
       btn.disabled = true;
       savedSlot.innerHTML = '';
@@ -292,13 +341,58 @@ export function renderMediaTool(toolId, container, toast) {
       let url = '';
       let ac = null;
       try {
-        const nativeMedia = getVexzhaMedia();
-        if (remuxOnly && nativeMedia?.transcodeVideo && (file.path || file.size <= 48 * 1024 * 1024)) {
-          status.textContent = 'Running fast native container remux...';
-          const payload = file.path
-            ? { path: file.path, fps, bitrateBps: Math.round(mbps * 1_000_000) }
-            : { base64: bytesToBase64(new Uint8Array(await file.arrayBuffer())), filename: file.name, fps, bitrateBps: Math.round(mbps * 1_000_000) };
-          const res = await nativeMedia.transcodeVideo(payload);
+        const uri = file.uri || file.path || '';
+        if (modeSel?.value === 'mux') {
+          const audFile = audDrop?.getFiles()[0];
+          const audUri = audFile?.uri || audFile?.path || '';
+          if (!uri || !audUri) {
+            throw new Error('Video + Audio muxing requires native Android content:// URIs.');
+          }
+          status.textContent = 'Muxing video + audio via VexzhaMedia...';
+          const out = await muxVideoAudio({ videoUri: uri, audioUri: audUri, filename: `mux_${Date.now()}.mp4` });
+          if (!out?.ok) throw new Error(out?.error || 'Mux failed.');
+          status.textContent = `Saved ${out.filename}`;
+          renderSavedBanner(savedSlot, out);
+          toast('Muxed video + audio cleanly.');
+          return;
+        }
+
+        const fps = isFps ? Number(container.querySelector('#t-vid-fps').value) : 30;
+        const maxWidth = isFps ? 1280 : (Number(container.querySelector('#t-vid-res')?.value) || 0);
+        const mbps = isFps ? 4.0 : Number(container.querySelector('#t-vid-mbps').value || 2.0);
+        const codec = container.querySelector('#t-vid-codec')?.value || 'h264';
+        const remuxOnly = Boolean(container.querySelector('#t-vid-remux')?.checked);
+
+        if (uri) {
+          status.textContent = 'Running native video processor...';
+          const res = await compressVideo({
+            uri,
+            path: uri,
+            maxWidth,
+            fps,
+            codec,
+            remuxOnly,
+            bitrateBps: Math.round(mbps * 1_000_000)
+          });
+          if (res?.ok) {
+            status.textContent = `Saved ${res.filename}`;
+            renderSavedBanner(savedSlot, res);
+            toast('Video processed natively.');
+            return;
+          }
+          throw new Error(res?.error || 'Native video processing failed.');
+        }
+
+        const rawBytes = await readWebFileBytesCapped(file);
+        if (remuxOnly) {
+          const res = await compressVideo({
+            base64: bytesToBase64(rawBytes),
+            filename: file.name,
+            fps,
+            codec,
+            remuxOnly: true,
+            bitrateBps: Math.round(mbps * 1_000_000)
+          });
           if (res?.ok) {
             status.textContent = `Saved ${res.filename}`;
             renderSavedBanner(savedSlot, res);
@@ -311,7 +405,7 @@ export function renderMediaTool(toolId, container, toast) {
           throw new Error('MediaRecorder unsupported on this WebView.');
         }
 
-        status.textContent = 'Preparing video pipeline...';
+        status.textContent = 'Preparing browser video pipeline...';
         bar.hidden = false;
         fill.style.transform = 'scaleX(0.04)';
         url = URL.createObjectURL(file);
@@ -341,7 +435,7 @@ export function renderMediaTool(toolId, container, toast) {
           const dest = ac.createMediaStreamDestination();
           src.connect(dest);
           dest.stream.getAudioTracks().forEach((tr) => stream.addTrack(tr));
-        } catch { /* silent fallback if stream has no audio */ }
+        } catch {}
 
         const mimePrefs = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
         const chosenMime = mimePrefs.find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
@@ -375,14 +469,14 @@ export function renderMediaTool(toolId, container, toast) {
         await done;
 
         const outMime = rec.mimeType || chosenMime || 'video/webm';
-        const rawBytes = new Uint8Array(await new Blob(chunks, { type: outMime }).arrayBuffer());
-        const patched = patchMediaDuration(rawBytes, dur, outMime);
+        const recBytes = new Uint8Array(await new Blob(chunks, { type: outMime }).arrayBuffer());
+        const patched = patchMediaDuration(recBytes, dur, outMime);
         const ext = outMime.includes('mp4') ? 'mp4' : 'webm';
-        const outName = `${file.name.replace(/\.[^.]+$/, '')}_${isFps ? `${fps}fps` : 'compressed'}.${ext}`;
+        const outName = `${(file.name || 'video').replace(/\.[^.]+$/, '')}_${isFps ? `${fps}fps` : 'compressed'}.${ext}`;
         const saved = await saveBytesToDevice(patched, outName, outMime, settings.storageFolder, { saveToPhotos: true, notify: true });
         status.textContent = `Saved ${saved.filename} (${formatBytes(patched.length)})`;
         renderSavedBanner(savedSlot, saved);
-        toast('Video processed with valid duration.');
+        toast('Video processed cleanly.');
       } catch (err) {
         status.textContent = err?.message || 'Video processing failed.';
         toast(status.textContent, 'error');

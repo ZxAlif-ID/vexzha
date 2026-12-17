@@ -1,4 +1,4 @@
-name: Release Mobile (Android APK + iOS IPA)
+name: Release Mobile (Android Universal APK + iOS IPA)
 
 on:
   push:
@@ -53,7 +53,7 @@ jobs:
               f.write(f"prerelease={'true' if is_pre else 'false'}\n")
           EOF
 
-  build-android:
+  build-android-universal-apk:
     needs: meta
     runs-on: ubuntu-latest
     steps:
@@ -73,12 +73,13 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Install, verify scrapers & run tests
+      - name: Install, verify scrapers, tests, efficiency & hygiene
         run: |
           pnpm install --frozen-lockfile || pnpm install
           npm run check:scrapers
           npm test
           npm run audit:size
+          node scripts/check-hygiene.mjs
           npx cap sync android
 
       - name: Build Universal R8 Release APK
@@ -93,6 +94,7 @@ jobs:
           mkdir -p release-assets
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            gradle -p android testDebugUnitTest --stacktrace
             REQUIRE_RELEASE_SIGNING="true" \
             RELEASE_KEYSTORE_PATH="$RUNNER_TEMP/release.jks" \
             RELEASE_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD" \
@@ -101,6 +103,7 @@ jobs:
               gradle -p android assembleRelease --stacktrace
             rm -f "$RUNNER_TEMP/release.jks"
           elif [ "$PRERELEASE" = "true" ]; then
+            gradle -p android testDebugUnitTest --stacktrace
             REQUIRE_RELEASE_SIGNING="false" gradle -p android assembleRelease --stacktrace
           else
             echo "::error::Release keystore secrets required for stable release."
@@ -115,11 +118,22 @@ jobs:
             exit 1
           fi
 
-          sz=$(stat -c%s "$EXPECTED")
-          if [ "$sz" -ge 5242880 ]; then
-            echo "::error::$EXPECTED exceeds 5 MB cap ($sz bytes)"
-            exit 1
-          fi
+          python3 - <<PY
+          import zipfile
+          from pathlib import Path
+          p = Path("$EXPECTED")
+          sz = p.stat().st_size
+          limit = 150 * 1024 * 1024
+          print(f"{p.name}: {sz:,} bytes ({sz / (1024 * 1024):.2f} MB)")
+          if sz > limit:
+              raise SystemExit(f"FAIL: {p.name} exceeds 150.00 MB Design 2A+ guard ({sz} > {limit})")
+          with zipfile.ZipFile(p) as zf:
+              abis = {n.split("/")[1] for n in zf.namelist() if n.startswith("lib/") and len(n.split("/")) >= 3}
+          if "x86" in abis or "x86_64" in abis:
+              raise SystemExit(f"FAIL: Forbidden x86/x86_64 ABI found: {abis}")
+          if not {"arm64-v8a", "armeabi-v7a"}.issubset(abis):
+              raise SystemExit(f"FAIL: Missing arm64-v8a or armeabi-v7a ABI: {abis}")
+          PY
           cp "$EXPECTED" release-assets/
 
       - uses: actions/upload-artifact@v4
@@ -127,7 +141,7 @@ jobs:
           name: release-android-assets
           path: release-assets/vexzha-v*-universal.apk
 
-  build-ios:
+  build-ios-ipa:
     needs: meta
     runs-on: macos-latest
     steps:
@@ -150,7 +164,17 @@ jobs:
           xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release -sdk iphoneos -archivePath build/Vexzha.xcarchive archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGNING_IDENTITY=""
           mkdir -p Payload release-assets
           cp -r build/Vexzha.xcarchive/Products/Applications/App.app Payload/
-          zip -r "release-assets/vexzha-v${VERSION}-ios-unsigned.ipa" Payload
+          IPA_PATH="release-assets/vexzha-v${VERSION}-ios-unsigned.ipa"
+          zip -r "$IPA_PATH" Payload
+          python3 - <<PY
+          from pathlib import Path
+          p = Path("$IPA_PATH")
+          sz = p.stat().st_size
+          limit = 15 * 1024 * 1024
+          print(f"{p.name}: {sz:,} bytes ({sz / (1024 * 1024):.2f} MB)")
+          if sz > limit:
+              raise SystemExit(f"FAIL: {p.name} exceeds 15.00 MB iOS Lite guard ({sz} > {limit})")
+          PY
 
       - uses: actions/upload-artifact@v4
         with:
@@ -158,7 +182,7 @@ jobs:
           path: release-assets/*.ipa
 
   publish:
-    needs: [meta, build-android, build-ios]
+    needs: [meta, build-android-universal-apk, build-ios-ipa]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

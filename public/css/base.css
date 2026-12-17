@@ -9,8 +9,11 @@ html {
   background-color: var(--surface-canvas);
   color: var(--ink-primary);
   overflow-x: clip;
+  scrollbar-gutter: stable;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;
-  container-type: scroll-state;
 }
 
 body {
@@ -20,8 +23,16 @@ body {
   background-color: var(--surface-canvas);
   color: var(--ink-primary);
   overflow-x: clip;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+}
+
+input, textarea, .selectable, code, pre {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 h1, h2, h3, h4, p {
@@ -36,6 +47,10 @@ button, input, select, textarea {
 img, video {
   display: block;
   max-inline-size: 100%;
+}
+
+[hidden] {
+  display: none !important;
 }
 
 .mono {
@@ -61,7 +76,6 @@ img, video {
   white-space: nowrap;
 }
 
-/* Interactive 8-State & Focus Discipline */
 :focus-visible {
   outline: 2px solid var(--accent-primary);
   outline-offset: 2px;
@@ -69,7 +83,7 @@ img, video {
 
 button:active,
 [role="button"]:active {
-  transform: scale(0.97);
+  transform: scale(0.98);
 }
 
 button:disabled,
