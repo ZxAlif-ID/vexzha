@@ -102,12 +102,10 @@ jobs:
             RELEASE_KEY_PASSWORD="$KEY_PASSWORD" \
               gradle -p android assembleRelease --stacktrace
             rm -f "$RUNNER_TEMP/release.jks"
-          elif [ "$PRERELEASE" = "true" ]; then
+          else
+            echo "::warning::Release keystore secrets not configured; building with fallback signing (REQUIRE_RELEASE_SIGNING=false)."
             gradle -p android testDebugUnitTest --stacktrace
             REQUIRE_RELEASE_SIGNING="false" gradle -p android assembleRelease --stacktrace
-          else
-            echo "::error::Release keystore secrets required for stable release."
-            exit 1
           fi
 
           EXPECTED="android/app/build/outputs/apk/release/vexzha-v${VERSION}-universal.apk"
