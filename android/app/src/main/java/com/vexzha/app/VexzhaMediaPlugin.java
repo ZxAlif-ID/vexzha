@@ -294,13 +294,14 @@ public class VexzhaMediaPlugin extends Plugin {
             FfmpegRunner.clearCancelFlag(taskId);
             List<File> cleanup = new ArrayList<>();
             File outFile = null;
-            String outName = !reqFilename.trim().isEmpty()
+            String rawOutName = !reqFilename.trim().isEmpty()
                 ? Sanitizer.sanitizeFilename(reqFilename.trim(), "vexzha_mux.mp4")
                 : ("vexzha_mux_" + System.currentTimeMillis() + ".mp4");
-            if (!outName.toLowerCase(Locale.US).endsWith(".mp4")) {
-                int dot = outName.lastIndexOf('.');
-                outName = (dot > 0 ? outName.substring(0, dot) : outName) + ".mp4";
+            if (!rawOutName.toLowerCase(Locale.US).endsWith(".mp4")) {
+                int dot = rawOutName.lastIndexOf('.');
+                rawOutName = (dot > 0 ? rawOutName.substring(0, dot) : rawOutName) + ".mp4";
             }
+            final String outName = rawOutName;
 
             emitState(reg.startJob(taskId, "media", "ffmpeg", outName, "video/mp4"));
             emitProgress(taskId, "fetching", 0L, 0L, 0, 0L, -1L, "http");
