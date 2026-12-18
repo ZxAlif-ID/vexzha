@@ -39,6 +39,8 @@
 -dontwarn javax.naming.**
 -dontwarn javax.servlet.**
 -dontwarn java.awt.**
+-dontwarn java.beans.**
+-dontwarn org.w3c.dom.bootstrap.**
 -dontwarn sun.misc.**
 -dontwarn org.slf4j.**
 -dontwarn org.junit.**
