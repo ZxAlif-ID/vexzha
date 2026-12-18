@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-18
+
+### Fixed
+
+- **Android Cold-Boot Launch Crash & R8 ProGuard Hardening:** Deferred `refreshEngineStatus()` until Settings or the status pill is opened so heavy embedded engine unpacking never blocks cold boot; wrapped `VexzhaEnginePlugin` (`YoutubeDL`/`FFmpeg`/`Aria2c`) initialization and execution in `Throwable` guards with surfaced `initError` diagnostics; completed R8 ProGuard keep/attribute rules (`@ActivityCallback`, `@PermissionCallback`, `@JavascriptInterface`, `androidx.startup.Initializer`, `androidx.biometric.**`, `com.yausername.**`, `kotlin.**`/`kotlinx.**`, Jackson/Gson/Commons, and `Signature,InnerClasses,EnclosingMethod,Exceptions`).
+- **Android Activity Lifecycle, `FileProvider` Notifications & Cancellation Parity:** Routed `MainActivity` WebViewClient through `getBridge().setWebViewClient(...)` with `isFinishing() || isDestroyed()` and `Throwable` guards across `MainActivity`, `ShareActivity`, `VexzhaSnifferActivity`, `VexzhaCookieActivity`, and `VxImageProxy`; fixed `FileUriExposedException` on notification taps via `FileProvider.getUriForFile(...)`; guarded `getContext() == null`, `serviceAcquired`, and `ShareActivity` brace/executor shutdown paths; added `VexzhaMediaPlugin` `CanceledException` handling and `ShareActivity` media cancellation parity.
+- **Redacted Error Diagnostics & Safe Bridge Calls:** Added `Sanitizer.redactThrowable()` (including inline header redaction inside chained exception messages) across Java plugins and guarded JS native calls in `settings.js`.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added

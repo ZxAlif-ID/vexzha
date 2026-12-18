@@ -1,6 +1,6 @@
 {
   "name": "@zxalif/vexzha",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Vexzha CLI - Universal Media Downloader, Origin Lens & PDF Exporter",
   "type": "module",
   "bin": {

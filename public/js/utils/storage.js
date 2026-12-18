@@ -8,7 +8,7 @@ const KEYS = {
   AGE_OK: 'vexzha_age_ok'
 };
 
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.3.1';
 
 export const MINERAL_PALETTES = [
   { id: 'monolith', name: 'Monolith' },

@@ -47,7 +47,7 @@ def _load_package_version() -> str:
                 return ver.strip()
         except Exception:
             pass
-    return "0.3.0"
+    return "0.3.1"
 
 
 APP_VERSION = _load_package_version()

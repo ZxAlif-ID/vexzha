@@ -1,7 +1,7 @@
 {
   "name": "vexzha",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Vexzha Universal \u2014 Overpower Android APK (yt-dlp + aria2c + FFmpeg) & iOS universal media downloader, Origin Lens, Live WebView Sniffer, and studio tools",
   "type": "module",
   "license": "Apache-2.0",

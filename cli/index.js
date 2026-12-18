@@ -24,9 +24,9 @@ const ROOT_DIR = resolve(__dirname, '..');
 function getPackageVersion() {
   try {
     const raw = readFileSync(resolve(ROOT_DIR, 'package.json'), 'utf8');
-    return JSON.parse(raw).version || '0.3.0';
+    return JSON.parse(raw).version || '0.3.1';
   } catch {
-    return '0.3.0';
+    return '0.3.1';
   }
 }
 const CLI_VERSION = getPackageVersion();
