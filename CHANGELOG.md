@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/).
 
+## [0.3.1](https://github.com/ZxAlif-ID/vexzha/compare/v0.3.0...v0.3.1) (2026-12-18)
+
+
+### Fixed
+
+* **android:** harden cold-boot R8 ProGuard rules, lazy engine init, and activity lifecycle guards ([7498eb4](https://github.com/ZxAlif-ID/vexzha/commit/7498eb4431caae76abc32a07917d2b96ad5f2ccd))
+* **android:** redact inline header secrets inside chained exception messages ([166f05c](https://github.com/ZxAlif-ID/vexzha/commit/166f05c77fc321e6d417a0f0df2cd5fedee2e2e0))
+* **android:** suppress R8 missing JDK beans/dom warnings for kept Jackson ext ([c26d21e](https://github.com/ZxAlif-ID/vexzha/commit/c26d21e036e2715b908f91adad008c3ecf0bfa5a))
+
 ## [Unreleased]
 
 ## [0.3.0] - 2026-12-17
