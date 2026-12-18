@@ -44,7 +44,7 @@ public final class Sanitizer {
     ));
 
     private static final Pattern HEADER_SECRET_PATTERN = Pattern.compile(
-        "(?im)^(\\s*(?:cookie|set-cookie|authorization|proxy-authorization|x-auth-[a-z0-9_-]+|x-api-key)\\s*:\\s*)(.+)$"
+        "(?im)((?:^|\\s+)(?:cookie|set-cookie|authorization|proxy-authorization|x-auth-[a-z0-9_-]+|x-api-key)\\s*:\\s*)([^\\r\\n]+)"
     );
 
     private static final Pattern INLINE_COOKIE_FLAG_PATTERN = Pattern.compile(
