@@ -86,7 +86,7 @@ public final class VxImageProxy {
             if (wv != null && !wv.trim().isEmpty()) {
                 sb.append(wv.trim());
             }
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
         try {
             Uri u = Uri.parse(targetUrl);
             String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";

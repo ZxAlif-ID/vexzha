@@ -257,21 +257,23 @@ public class DownloadForegroundService extends Service {
             for (Map.Entry<String, TransferCanceller> entry : snapshot) {
                 try {
                     entry.getValue().cancel(reason);
-                } catch (Exception ignored) {}
+                } catch (Throwable ignored) {}
             }
 
             try {
                 FfmpegRunner.cancelAll();
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
 
             // Kill any yt-dlp / aria2c / ffmpeg child processes belonging to this app UID
-            killChildEngineProcesses();
+            try {
+                killChildEngineProcesses();
+            } catch (Throwable ignored) {}
 
             // Sweep .part / .aria2 / .ytdl / staging artifacts
             try {
                 Publisher.deleteRecursively(new File(app.getCacheDir(), "vx_stage"));
                 Publisher.deleteRecursively(new File(app.getCacheDir(), "ytdlp_stage"));
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
 
             // Transition any remaining active jobs in JobRegistry and emit downloadState
             try {
@@ -279,7 +281,7 @@ public class DownloadForegroundService extends Service {
                 for (JobRegistry.JobRecord rec : canceled) {
                     notifyObservers(JobRegistry.buildStatePayload(rec));
                 }
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
         });
     }
 
@@ -287,10 +289,14 @@ public class DownloadForegroundService extends Service {
         if (taskId != null && !taskId.trim().isEmpty()) {
             try {
                 YoutubeDL.getInstance().destroyProcessById(taskId);
-            } catch (Exception ignored) {}
-            FfmpegRunner.cancel(taskId);
+            } catch (Throwable ignored) {}
+            try {
+                FfmpegRunner.cancel(taskId);
+            } catch (Throwable ignored) {}
         }
-        killMatchingProcesses(taskId);
+        try {
+            killMatchingProcesses(taskId);
+        } catch (Throwable ignored) {}
     }
 
     private static void killChildEngineProcesses() {

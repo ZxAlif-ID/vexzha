@@ -234,3 +234,77 @@ test('Universal APK config, version parity, Capacitor sync parity, and native br
     }
   }
 });
+
+test('Release APK R8 ProGuard, lifecycle guards, FileProvider notifications, and lazy engine init hold', () => {
+  const proguard = readFileSync(join(ROOT_DIR, 'android/app/proguard-rules.pro'), 'utf8');
+  assert.match(proguard, /-keep\s+class\s+com\.yausername\.\*\*/);
+  assert.match(proguard, /-keep\s+class\s+com\.getcapacitor\.\*\*/);
+  assert.match(proguard, /@com\.getcapacitor\.annotation\.ActivityCallback/);
+  assert.match(proguard, /@com\.getcapacitor\.annotation\.CapacitorPlugin/);
+  assert.match(proguard, /@android\.webkit\.JavascriptInterface/);
+  assert.match(proguard, /androidx\.startup\.Initializer/);
+  assert.match(proguard, /-keep\s+class\s+kotlin\.\*\*/);
+  assert.match(proguard, /Signature,InnerClasses,EnclosingMethod/);
+
+  const mainAct = readFileSync(join(ROOT_DIR, 'android/app/src/main/java/com/vexzha/app/MainActivity.java'), 'utf8');
+  assert.match(mainAct, /getBridge\(\)\.setWebViewClient\(/);
+  assert.match(mainAct, /isFinishing\(\)\s*\|\|\s*isDestroyed\(\)/);
+
+  const engineJava = readFileSync(join(ROOT_DIR, 'android/app/src/main/java/com/vexzha/app/VexzhaEnginePlugin.java'), 'utf8');
+  assert.match(engineJava, /catch\s*\(Throwable\b/);
+  assert.match(engineJava, /isManifestUrl/);
+  assert.match(engineJava, /getInitError\(\)/);
+  assert.match(engineJava, /boolean serviceAcquired\s*=\s*false/);
+  assert.match(engineJava, /final JobRegistry activeReg\s*=\s*reg/);
+  assert.match(engineJava, /Engine status error:\s*"\s*\+\s*describeThrowable\(e\)/);
+  assert.match(engineJava, /yt-dlp extract failed:\s*"\s*\+\s*describeThrowable\(e\)/);
+  assert.match(engineJava, /yt-dlp download failed:\s*"\s*\+\s*describeThrowable\(e\)/);
+  assert.match(engineJava, /Extractor update failed:\s*"\s*\+\s*describeThrowable\(e\)/);
+  assert.match(engineJava, /YoutubeDL engine failed to initialize" \+ \(!initError\.isEmpty\(\)/);
+
+  const fgsJava = readFileSync(join(ROOT_DIR, 'android/app/src/main/java/com/vexzha/app/DownloadForegroundService.java'), 'utf8');
+  assert.match(fgsJava, /killTaskProcessTree[\s\S]*catch\s*\(Throwable/);
+
+  const nativeJava = readFileSync(join(ROOT_DIR, 'android/app/src/main/java/com/vexzha/app/VexzhaNativePlugin.java'), 'utf8');
+  assert.match(nativeJava, /fileExists[\s\S]*catch\s*\(Throwable/);
+  assert.match(nativeJava, /getInitError\(\)/);
+  assert.match(nativeJava, /final JobRegistry activeReg\s*=\s*reg/);
+  assert.doesNotMatch(nativeJava, /redactDiagnostic\s*\(\s*\w+\.getMessage\(\)\s*\)/);
+  assert.doesNotMatch(nativeJava, /call\.reject\([^;]*\.getMessage\(\)/);
+
+  const mediaJava = readFileSync(join(ROOT_DIR, 'android/app/src/main/java/com/vexzha/app/VexzhaMediaPlugin.java'), 'utf8');
+  assert.match(mediaJava, /final JobRegistry activeReg\s*=\s*reg/);
+  assert.doesNotMatch(mediaJava, /redactDiagnostic\s*\(\s*\w+\.getMessage\(\)\s*\)/);
+  assert.match(mediaJava, /catch\s*\(Publisher\.CanceledException\b/);
+
+  const shareJava = readFileSync(join(ROOT_DIR, 'android/app/src/main/java/com/vexzha/app/ShareActivity.java'), 'utf8');
+  assert.match(shareJava, /VexzhaMediaPlugin\.cancelTaskInternal/);
+  assert.match(shareJava, /embedSubs/);
+  assert.match(shareJava, /final JobRegistry activeReg\s*=\s*reg/);
+  assert.match(shareJava, /final Call activeCall\s*=\s*okCall/);
+  assert.match(shareJava, /boolean serviceAcquired\s*=\s*false/);
+  assert.doesNotMatch(shareJava, /CookieManager\.getInstance\(\)[\s\S]{0,160}catch\s*\(\s*Exception\b/);
+  assert.match(shareJava, /RejectedExecutionException/);
+  assert.match(shareJava, /webView\.stopLoading\(\)/);
+
+  const snifferJava = readFileSync(join(ROOT_DIR, 'android/app/src/main/java/com/vexzha/app/VexzhaSnifferActivity.java'), 'utf8');
+  assert.match(snifferJava, /shouldOverrideUrlLoading[\s\S]{0,160}isFinishing\(\)\s*\|\|\s*isDestroyed\(\)/);
+  assert.match(snifferJava, /webView\.stopLoading\(\)/);
+
+  const cookieJava = readFileSync(join(ROOT_DIR, 'android/app/src/main/java/com/vexzha/app/VexzhaCookieActivity.java'), 'utf8');
+  assert.doesNotMatch(cookieJava, /CookieManager\.getInstance\(\)[\s\S]{0,220}catch\s*\(\s*Exception\b/);
+  assert.match(cookieJava, /onPageFinished[\s\S]{0,160}isFinishing\(\)\s*\|\|\s*isDestroyed\(\)/);
+  assert.match(cookieJava, /shouldOverrideUrlLoading[\s\S]{0,160}isFinishing\(\)\s*\|\|\s*isDestroyed\(\)/);
+
+  const notifJava = readFileSync(join(ROOT_DIR, 'android/app/src/main/java/com/vexzha/app/VexzhaNotifications.java'), 'utf8');
+  assert.match(notifJava, /FileProvider\.getUriForFile/);
+
+  const settingsJs = readFileSync(join(ROOT_DIR, 'public/js/modules/settings.js'), 'utf8');
+  assert.match(settingsJs, /return\s*\{[\s\S]*?\brefreshEngineStatus\b/);
+  assert.doesNotMatch(settingsJs, /toast\('Exported diagnostic log\.'\);\s*\r?\n\s*\}\);\s*\r?\n\s*refreshEngineStatus\(\);/);
+  assert.match(settingsJs, /Extractor update failed\./);
+  assert.match(settingsJs, /Failed to export diagnostic log\./);
+
+  const appJs = readFileSync(join(ROOT_DIR, 'public/js/app.js'), 'utf8');
+  assert.match(appJs, /tabName === 'settings'.*refreshEngineStatus/);
+});

@@ -51,12 +51,18 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(VexzhaEnginePlugin.class);
         super.onCreate(savedInstanceState);
 
-        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        try {
+            WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        } catch (Throwable ignored) {}
         configureWebView();
-        attachWindowInsetsListener();
+        try {
+            attachWindowInsetsListener();
+        } catch (Throwable ignored) {}
 
-        VexzhaNotifications.ensureChannel(this);
-        requestNotificationPermissionIfNeeded();
+        try {
+            VexzhaNotifications.ensureChannel(this);
+            requestNotificationPermissionIfNeeded();
+        } catch (Throwable ignored) {}
         captureDeepLink(getIntent());
     }
 
@@ -83,9 +89,9 @@ public class MainActivity extends BridgeActivity {
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             cm.setAcceptThirdPartyCookies(webView, true);
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
 
-        webView.setWebViewClient(new BridgeWebViewClient(getBridge()) {
+        getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 if (VxImageProxy.isProxyRequest(request)) {
@@ -97,9 +103,13 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void attachWindowInsetsListener() {
+        if (getWindow() == null) return;
         View decor = getWindow().getDecorView();
+        if (decor == null) return;
         ViewCompat.setOnApplyWindowInsetsListener(decor, (v, windowInsets) -> {
-            updateInsetsState(windowInsets, false);
+            try {
+                updateInsetsState(windowInsets, false);
+            } catch (Throwable ignored) {}
             return ViewCompat.onApplyWindowInsets(v, windowInsets);
         });
         ViewCompat.setWindowInsetsAnimationCallback(
@@ -108,16 +118,20 @@ public class MainActivity extends BridgeActivity {
                 @NonNull
                 @Override
                 public WindowInsetsCompat onProgress(@NonNull WindowInsetsCompat insets, @NonNull List<WindowInsetsAnimationCompat> runningAnimations) {
-                    updateInsetsState(insets, false);
+                    try {
+                        updateInsetsState(insets, false);
+                    } catch (Throwable ignored) {}
                     return insets;
                 }
 
                 @Override
                 public void onEnd(@NonNull WindowInsetsAnimationCompat animation) {
-                    WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(decor);
-                    if (rootInsets != null) {
-                        updateInsetsState(rootInsets, true);
-                    }
+                    try {
+                        WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(decor);
+                        if (rootInsets != null) {
+                            updateInsetsState(rootInsets, true);
+                        }
+                    } catch (Throwable ignored) {}
                 }
             }
         );
@@ -157,7 +171,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void injectSafeAreaInsets() {
-        if (getBridge() == null || getBridge().getWebView() == null) return;
+        if (isFinishing() || isDestroyed() || getBridge() == null || getBridge().getWebView() == null) return;
         final WebView wv = getBridge().getWebView();
         final String js = "(function(){var r=document.documentElement;if(!r||!r.style)return;var s=r.style;"
             + "s.setProperty('--vx-safe-top','" + safeTopDp + "px');"
@@ -169,7 +183,12 @@ public class MainActivity extends BridgeActivity {
             + "s.setProperty('--kb-h','" + kbHeightDp + "px');"
             + "r.classList.toggle('kb-open'," + (kbOpen ? "true" : "false") + ");"
             + "})();";
-        wv.post(() -> wv.evaluateJavascript(js, null));
+        wv.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            try {
+                wv.evaluateJavascript(js, null);
+            } catch (Throwable ignored) {}
+        });
     }
 
     @Override
@@ -182,28 +201,43 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && getBridge() != null && getBridge().getWebView() != null) {
+        if (hasFocus && !isFinishing() && !isDestroyed() && getBridge() != null && getBridge().getWebView() != null) {
             injectSafeAreaInsets();
             final WebView wv = getBridge().getWebView();
-            wv.postDelayed(() -> wv.evaluateJavascript(
-                "window.dispatchEvent(new CustomEvent('vexzhaWindowFocus'));", null
-            ), 120);
+            wv.postDelayed(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                try {
+                    wv.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('vexzhaWindowFocus'));", null
+                    );
+                } catch (Throwable ignored) {}
+            }, 120);
         }
     }
 
     @Override
     public void onResume() {
         super.onResume();
+        if (isFinishing() || isDestroyed()) return;
         injectSafeAreaInsets();
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView wv = getBridge().getWebView();
-            wv.postDelayed(this::injectSafeAreaInsets, 250);
-            wv.postDelayed(this::injectSafeAreaInsets, 900);
+            wv.postDelayed(() -> {
+                if (!isFinishing() && !isDestroyed()) injectSafeAreaInsets();
+            }, 250);
+            wv.postDelayed(() -> {
+                if (!isFinishing() && !isDestroyed()) injectSafeAreaInsets();
+            }, 900);
             if (!pendingDeepUrl.isEmpty()) {
                 final String u = pendingDeepUrl;
                 pendingDeepUrl = "";
                 String js = "window.dispatchEvent(new CustomEvent('vexzhaSharedUrl',{detail:{url:" + JSONObject.quote(u) + "}}));";
-                wv.post(() -> wv.evaluateJavascript(js, null));
+                wv.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    try {
+                        wv.evaluateJavascript(js, null);
+                    } catch (Throwable ignored) {}
+                });
             }
         }
     }

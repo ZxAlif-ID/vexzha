@@ -9,6 +9,8 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import androidx.core.app.NotificationCompat;
+import androidx.core.content.FileProvider;
+import java.io.File;
 
 public final class VexzhaNotifications {
     public static final String CHANNEL_ID = "vexzha_downloads";
@@ -79,8 +81,16 @@ public final class VexzhaNotifications {
     private static PendingIntent openFilePendingIntent(Context ctx, int reqCode, Uri fileUri, String mime) {
         if (fileUri != null) {
             try {
+                Uri shareUri = fileUri;
+                if ("file".equalsIgnoreCase(fileUri.getScheme())) {
+                    String path = fileUri.getPath();
+                    if (path == null || path.isEmpty()) {
+                        return openAppPendingIntent(ctx, reqCode);
+                    }
+                    shareUri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", new File(path));
+                }
                 Intent view = new Intent(Intent.ACTION_VIEW);
-                view.setDataAndType(fileUri, (mime != null && !mime.isEmpty()) ? mime : "*/*");
+                view.setDataAndType(shareUri, (mime != null && !mime.isEmpty()) ? mime : "*/*");
                 view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
                 return PendingIntent.getActivity(ctx, reqCode, view, pendingFlags());
             } catch (Exception ignored) {}

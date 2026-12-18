@@ -204,12 +204,13 @@ public class VexzhaCookieActivity extends AppCompatActivity {
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             cm.setAcceptThirdPartyCookies(webView, true);
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
 
         webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                if (isFinishing() || isDestroyed() || req == null) return true;
                 Uri u = req.getUrl();
                 String scheme = u != null && u.getScheme() != null ? u.getScheme().toLowerCase(Locale.US) : "";
                 return !"http".equals(scheme) && !"https".equals(scheme);
@@ -218,12 +219,13 @@ public class VexzhaCookieActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                if (isFinishing() || isDestroyed()) return;
                 if (url != null && !url.isEmpty()) {
                     currentUrl = url;
                     String host = normalizeDomain(url);
                     if (!host.isEmpty()) {
                         if (targetDomain.isEmpty()) targetDomain = host;
-                        domainLabel.setText(host);
+                        if (domainLabel != null) domainLabel.setText(host);
                     }
                 }
             }
@@ -237,6 +239,7 @@ public class VexzhaCookieActivity extends AppCompatActivity {
     }
 
     private void clearDomainCookies() {
+        if (isFinishing() || isDestroyed()) return;
         String activeDomain = !targetDomain.isEmpty() ? targetDomain : normalizeDomain(currentUrl);
         if (!activeDomain.isEmpty()) {
             getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(activeDomain).apply();
@@ -246,12 +249,13 @@ public class VexzhaCookieActivity extends AppCompatActivity {
             CookieManager cm = CookieManager.getInstance();
             cm.removeAllCookies(null);
             cm.flush();
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
         Toast.makeText(this, "Cleared cookies for " + (activeDomain.isEmpty() ? "session" : activeDomain), Toast.LENGTH_SHORT).show();
         if (webView != null) webView.reload();
     }
 
     private void saveAndFinish() {
+        if (isFinishing() || isDestroyed()) return;
         String urlNow = webView != null && webView.getUrl() != null ? webView.getUrl() : currentUrl;
         String hostNow = normalizeDomain(urlNow);
         String finalDomain = !targetDomain.isEmpty() ? targetDomain : hostNow;
@@ -267,7 +271,7 @@ public class VexzhaCookieActivity extends AppCompatActivity {
                 merged = mergeCookieHeaders(merged, cm.getCookie("https://" + finalDomain));
                 merged = mergeCookieHeaders(merged, cm.getCookie("https://www." + finalDomain));
             }
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
 
         int count = persistCookiesForDomain(this, finalDomain, merged);
         if (!hostNow.isEmpty() && !hostNow.equals(finalDomain)) {
@@ -287,6 +291,7 @@ public class VexzhaCookieActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         if (webView != null) {
+            try { webView.stopLoading(); } catch (Throwable ignored) {}
             webView.destroy();
             webView = null;
         }

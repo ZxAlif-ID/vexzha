@@ -231,15 +231,20 @@ public class VexzhaMediaPlugin extends Plugin {
             return;
         }
         executor.execute(() -> {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
             MediaMetadataRetriever mmr = new MediaMetadataRetriever();
             ParcelFileDescriptor pfd = null;
             try {
-                File dir = new File(getContext().getCacheDir(), "thumbs");
+                File dir = new File(ctx.getCacheDir(), "thumbs");
                 if (!dir.exists()) dir.mkdirs();
                 File outThumb = new File(dir, Math.abs(target.hashCode()) + ".jpg");
                 if (!outThumb.exists()) {
                     if (target.startsWith("content://")) {
-                        pfd = getContext().getContentResolver().openFileDescriptor(Uri.parse(target), "r");
+                        pfd = ctx.getContentResolver().openFileDescriptor(Uri.parse(target), "r");
                         if (pfd != null) mmr.setDataSource(pfd.getFileDescriptor());
                     } else if (target.startsWith("file://")) {
                         mmr.setDataSource(Uri.parse(target).getPath());
@@ -259,8 +264,8 @@ public class VexzhaMediaPlugin extends Plugin {
                 out.put("thumbUri", outThumb.exists() ? Uri.fromFile(outThumb).toString() : "");
                 out.put("thumbPath", outThumb.getAbsolutePath());
                 call.resolve(out);
-            } catch (Exception e) {
-                call.reject("Thumbnail failed: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("Thumbnail failed: " + Sanitizer.redactThrowable(e));
             } finally {
                 try { mmr.release(); } catch (Exception ignored) {}
                 try { if (pfd != null) pfd.close(); } catch (Exception ignored) {}
@@ -289,7 +294,11 @@ public class VexzhaMediaPlugin extends Plugin {
 
         executor.execute(() -> {
             Context ctx = getContext();
-            JobRegistry reg = JobRegistry.getInstance(ctx);
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
+            JobRegistry reg = null;
             CANCEL_REASONS.remove(taskId);
             FfmpegRunner.clearCancelFlag(taskId);
             List<File> cleanup = new ArrayList<>();
@@ -302,25 +311,29 @@ public class VexzhaMediaPlugin extends Plugin {
                 rawOutName = (dot > 0 ? rawOutName.substring(0, dot) : rawOutName) + ".mp4";
             }
             final String outName = rawOutName;
-
-            emitState(reg.startJob(taskId, "media", "ffmpeg", outName, "video/mp4"));
-            emitProgress(taskId, "fetching", 0L, 0L, 0, 0L, -1L, "http");
-            DownloadForegroundService.acquire(
-                ctx,
-                "media",
-                taskId,
-                "Preparing " + outName,
-                "Downloading streams...",
-                0,
-                reason -> {
-                    CANCEL_REASONS.put(taskId, reason);
-                    Call active = INFLIGHT_CALLS.remove(taskId);
-                    if (active != null) active.cancel();
-                    FfmpegRunner.cancel(taskId);
-                }
-            );
+            boolean serviceAcquired = false;
 
             try {
+                reg = JobRegistry.getInstance(ctx);
+                final JobRegistry activeReg = reg;
+                emitState(reg.startJob(taskId, "media", "ffmpeg", outName, "video/mp4"));
+                emitProgress(taskId, "fetching", 0L, 0L, 0, 0L, -1L, "http");
+                DownloadForegroundService.acquire(
+                    ctx,
+                    "media",
+                    taskId,
+                    "Preparing " + outName,
+                    "Downloading streams...",
+                    0,
+                    reason -> {
+                        CANCEL_REASONS.put(taskId, reason);
+                        Call active = INFLIGHT_CALLS.remove(taskId);
+                        if (active != null) active.cancel();
+                        FfmpegRunner.cancel(taskId);
+                    }
+                );
+                serviceAcquired = true;
+
                 String effVideo = videoInput;
                 String effAudio = audioInput;
                 if (effVideo.isEmpty() && !videoUrl.isEmpty()) {
@@ -328,7 +341,7 @@ public class VexzhaMediaPlugin extends Plugin {
                     cleanup.add(dlV);
                     downloadUrlToFile(taskId, videoUrl, headersObj, dlV, "video/mp4", (loaded, total) -> {
                         int pct = total > 0 ? (int) Math.min(45L, Math.round((loaded * 45.0) / total)) : 20;
-                        reg.updateProgressInMemory(taskId, "downloading", loaded, total, pct);
+                        activeReg.updateProgressInMemory(taskId, "downloading", loaded, total, pct);
                         emitProgress(taskId, "downloading", loaded, total, pct, 0L, -1L, "http");
                         DownloadForegroundService.updateProgress(ctx, "media", taskId, "Downloading " + outName, "Video " + pct + "%", pct);
                     });
@@ -346,7 +359,7 @@ public class VexzhaMediaPlugin extends Plugin {
                     String expAudioMime = !audioMimeHint.isEmpty() ? audioMimeHint : MediaPaths.inferMime("audio" + aExt, null);
                     downloadUrlToFile(taskId, audioUrl, headersObj, dlA, expAudioMime, (loaded, total) -> {
                         int pct = total > 0 ? 45 + (int) Math.min(35L, Math.round((loaded * 35.0) / total)) : 60;
-                        reg.updateProgressInMemory(taskId, "downloading", loaded, total, pct);
+                        activeReg.updateProgressInMemory(taskId, "downloading", loaded, total, pct);
                         emitProgress(taskId, "downloading", loaded, total, pct, 0L, -1L, "http");
                         DownloadForegroundService.updateProgress(ctx, "media", taskId, "Downloading " + outName, "Audio " + pct + "%", pct);
                     });
@@ -425,26 +438,26 @@ public class VexzhaMediaPlugin extends Plugin {
                 VexzhaNotifications.showComplete(ctx, taskId, saved.filename, saved.displayPath, saved.uri, saved.mime);
                 call.resolve(buildSavedResponse(saved, engine));
             } catch (MuxIncompatibleException mie) {
-                String diag = Sanitizer.redactDiagnostic(mie.getMessage());
-                emitState(reg.markError(taskId, JobRegistry.REASON_MUX_INCOMPATIBLE, diag));
+                String diag = Sanitizer.redactThrowable(mie);
+                if (reg != null) emitState(reg.markError(taskId, JobRegistry.REASON_MUX_INCOMPATIBLE, diag));
                 VexzhaNotifications.showFailed(ctx, taskId, outName, diag);
                 call.reject("mux_incompatible: " + diag);
             } catch (Publisher.IntegrityException ie) {
-                String diag = Sanitizer.redactDiagnostic(ie.getMessage());
-                emitState(reg.markError(taskId, ie.reasonCode, diag));
+                String diag = Sanitizer.redactThrowable(ie);
+                if (reg != null) emitState(reg.markError(taskId, ie.reasonCode, diag));
                 VexzhaNotifications.showFailed(ctx, taskId, outName, diag);
                 call.reject("Integrity check failed: " + diag);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 boolean cancelled = (e instanceof Publisher.CanceledException) || CANCEL_REASONS.containsKey(taskId);
                 if (cancelled) {
                     String reason = CANCEL_REASONS.getOrDefault(taskId, JobRegistry.REASON_USER_CANCEL);
-                    emitState(reg.markCanceled(taskId, reason));
+                    if (reg != null) emitState(reg.markCanceled(taskId, reason));
                     call.reject("Download cancelled");
                 } else {
-                    String diag = Sanitizer.redactDiagnostic(e.getMessage());
+                    String diag = Sanitizer.redactThrowable(e);
                     String reason = diag.contains("HTTP 403") ? JobRegistry.REASON_HTTP_403
                         : (diag.contains("HTTP 4") ? JobRegistry.REASON_HTTP_4XX : JobRegistry.REASON_NONE);
-                    emitState(reg.markError(taskId, reason, diag));
+                    if (reg != null) emitState(reg.markError(taskId, reason, diag));
                     VexzhaNotifications.showFailed(ctx, taskId, outName, diag);
                     call.reject("Mux video/audio failed: " + diag);
                 }
@@ -452,7 +465,9 @@ public class VexzhaMediaPlugin extends Plugin {
                 INFLIGHT_CALLS.remove(taskId);
                 CANCEL_REASONS.remove(taskId);
                 FfmpegRunner.clearCancelFlag(taskId);
-                DownloadForegroundService.release(ctx, "media", taskId);
+                if (serviceAcquired) {
+                    DownloadForegroundService.release(ctx, "media", taskId);
+                }
                 for (File f : cleanup) {
                     if (f != null && f.exists()) f.delete();
                 }
@@ -661,6 +676,12 @@ public class VexzhaMediaPlugin extends Plugin {
         }
         executor.execute(() -> {
             Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
+            CANCEL_REASONS.remove(taskId);
+            FfmpegRunner.clearCancelFlag(taskId);
             List<File> cleanup = new ArrayList<>();
             MediaExtractor extractor = new MediaExtractor();
             MediaMuxer muxer = null;
@@ -693,7 +714,7 @@ public class VexzhaMediaPlugin extends Plugin {
                         inFile.getAbsolutePath(), outFile.getAbsolutePath(), outExt
                     );
                     FfmpegRunner.Result ffRes = FfmpegRunner.run(ctx, taskId, args, null);
-                    if (ffRes.canceled) {
+                    if (ffRes.canceled || CANCEL_REASONS.containsKey(taskId)) {
                         throw new Publisher.CanceledException("Download cancelled");
                     }
                     if (ffRes.ok && outFile.exists() && outFile.length() > 0) {
@@ -760,11 +781,19 @@ public class VexzhaMediaPlugin extends Plugin {
                 Publisher.SavedResult saved = publishTempFile(ctx, outFile, outName, outMime, subdir, storageTreeUri, false);
                 VexzhaNotifications.showComplete(ctx, taskId, saved.filename, saved.displayPath, saved.uri, saved.mime);
                 call.resolve(buildSavedResponse(saved, usedFfmpeg ? "ffmpeg" : "mediamuxer"));
+            } catch (Publisher.CanceledException ce) {
+                call.reject("Download cancelled");
             } catch (MuxIncompatibleException mie) {
-                call.reject("mux_incompatible: " + Sanitizer.redactDiagnostic(mie.getMessage()));
-            } catch (Exception e) {
-                call.reject("Native audio extract failed: " + Sanitizer.redactDiagnostic(e.getMessage()));
+                call.reject("mux_incompatible: " + Sanitizer.redactThrowable(mie));
+            } catch (Throwable e) {
+                if (CANCEL_REASONS.containsKey(taskId)) {
+                    call.reject("Download cancelled");
+                } else {
+                    call.reject("Native audio extract failed: " + Sanitizer.redactThrowable(e));
+                }
             } finally {
+                CANCEL_REASONS.remove(taskId);
+                FfmpegRunner.clearCancelFlag(taskId);
                 try { if (muxer != null) muxer.release(); } catch (Exception ignored) {}
                 extractor.release();
                 try { if (pfd != null) pfd.close(); } catch (Exception ignored) {}
@@ -804,6 +833,12 @@ public class VexzhaMediaPlugin extends Plugin {
 
         executor.execute(() -> {
             Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
+            CANCEL_REASONS.remove(taskId);
+            FfmpegRunner.clearCancelFlag(taskId);
             List<File> cleanup = new ArrayList<>();
             MediaExtractor extractor = new MediaExtractor();
             MediaMuxer muxer = null;
@@ -821,7 +856,7 @@ public class VexzhaMediaPlugin extends Plugin {
                         inFile.getAbsolutePath(), outFile.getAbsolutePath(), maxWidth, fps, codec, bitrateBps
                     );
                     FfmpegRunner.Result ffRes = FfmpegRunner.run(ctx, taskId, args, null);
-                    if (ffRes.canceled) {
+                    if (ffRes.canceled || CANCEL_REASONS.containsKey(taskId)) {
                         throw new Publisher.CanceledException("Download cancelled");
                     }
                     if (ffRes.ok && outFile.exists() && outFile.length() > 0) {
@@ -872,6 +907,9 @@ public class VexzhaMediaPlugin extends Plugin {
                                 outFile.getAbsolutePath()
                             );
                             FfmpegRunner.Result ffRes = FfmpegRunner.run(ctx, taskId, ffArgs, null);
+                            if (ffRes.canceled || CANCEL_REASONS.containsKey(taskId)) {
+                                throw new Publisher.CanceledException("Download cancelled");
+                            }
                             if (ffRes.ok && outFile.exists() && outFile.length() > 0) {
                                 usedFfmpeg = true;
                             } else {
@@ -919,11 +957,19 @@ public class VexzhaMediaPlugin extends Plugin {
                 Publisher.SavedResult saved = publishTempFile(ctx, outFile, outName, "video/mp4", subdir, storageTreeUri, true);
                 VexzhaNotifications.showComplete(ctx, taskId, saved.filename, saved.displayPath, saved.uri, saved.mime);
                 call.resolve(buildSavedResponse(saved, usedFfmpeg ? "ffmpeg" : "mediamuxer"));
+            } catch (Publisher.CanceledException ce) {
+                call.reject("Download cancelled");
             } catch (MuxIncompatibleException mie) {
-                call.reject("mux_incompatible: " + Sanitizer.redactDiagnostic(mie.getMessage()));
-            } catch (Exception e) {
-                call.reject("Native video process failed: " + Sanitizer.redactDiagnostic(e.getMessage()));
+                call.reject("mux_incompatible: " + Sanitizer.redactThrowable(mie));
+            } catch (Throwable e) {
+                if (CANCEL_REASONS.containsKey(taskId)) {
+                    call.reject("Download cancelled");
+                } else {
+                    call.reject("Native video process failed: " + Sanitizer.redactThrowable(e));
+                }
             } finally {
+                CANCEL_REASONS.remove(taskId);
+                FfmpegRunner.clearCancelFlag(taskId);
                 try { if (muxer != null) muxer.release(); } catch (Exception ignored) {}
                 extractor.release();
                 try { if (pfd != null) pfd.close(); } catch (Exception ignored) {}
@@ -954,11 +1000,16 @@ public class VexzhaMediaPlugin extends Plugin {
             return;
         }
         executor.execute(() -> {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
             File[] tempIn = new File[1];
             ParcelFileDescriptor pfd = null;
             PdfRenderer renderer = null;
             try {
-                pfd = openInputPfd(getContext(), srcInput, b64, ".pdf", tempIn);
+                pfd = openInputPfd(ctx, srcInput, b64, ".pdf", tempIn);
                 renderer = new PdfRenderer(pfd);
                 int totalCount = renderer.getPageCount();
                 int fromIdx = Math.min(totalCount, startPage) - 1;
@@ -986,14 +1037,14 @@ public class VexzhaMediaPlugin extends Plugin {
                         page.close();
                     }
 
-                    File tmpPng = File.createTempFile("vx_pg_", ".png", getContext().getCacheDir());
+                    File tmpPng = File.createTempFile("vx_pg_", ".png", ctx.getCacheDir());
                     try (FileOutputStream fos = new FileOutputStream(tmpPng)) {
                         bmp.compress(Bitmap.CompressFormat.PNG, 95, fos);
                     }
                     bmp.recycle();
 
                     Publisher.SavedResult saved = publishTempFile(
-                        getContext(),
+                        ctx,
                         tmpPng,
                         "vexzha_page_" + (i + 1) + ".png",
                         "image/png",
@@ -1014,7 +1065,7 @@ public class VexzhaMediaPlugin extends Plugin {
                 }
 
                 if (firstSaved != null) {
-                    VexzhaNotifications.showComplete(getContext(), "pdfrender_" + firstSaved.filename, renderedCount + " rendered page(s)", "Pictures/Vexzha/", firstSaved.uri, firstSaved.mime);
+                    VexzhaNotifications.showComplete(ctx, "pdfrender_" + firstSaved.filename, renderedCount + " rendered page(s)", "Pictures/Vexzha/", firstSaved.uri, firstSaved.mime);
                 }
 
                 JSObject out = new JSObject();
@@ -1027,8 +1078,8 @@ public class VexzhaMediaPlugin extends Plugin {
                 out.put("uri", firstSaved != null ? firstSaved.uri.toString() : "");
                 out.put("mime", "image/png");
                 call.resolve(out);
-            } catch (Exception e) {
-                call.reject("PdfRenderer failed: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("PdfRenderer failed: " + Sanitizer.redactThrowable(e));
             } finally {
                 try { if (renderer != null) renderer.close(); } catch (Exception ignored) {}
                 try { if (pfd != null) pfd.close(); } catch (Exception ignored) {}
@@ -1063,11 +1114,16 @@ public class VexzhaMediaPlugin extends Plugin {
             return;
         }
         executor.execute(() -> {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
             PdfDocument outDoc = new PdfDocument();
             File outFile = null;
             int pageNum = 0;
             try {
-                outFile = new File(getContext().getCacheDir(), "vexzha_merged_" + System.currentTimeMillis() + ".pdf");
+                outFile = new File(ctx.getCacheDir(), "vexzha_merged_" + System.currentTimeMillis() + ".pdf");
                 for (int idx = 0; idx < inputs.length(); idx++) {
                     String src = inputs.getString(idx);
                     if (src == null || src.trim().isEmpty()) continue;
@@ -1075,7 +1131,7 @@ public class VexzhaMediaPlugin extends Plugin {
                     ParcelFileDescriptor pfd = null;
                     PdfRenderer renderer = null;
                     try {
-                        pfd = openInputPfd(getContext(), src.trim(), "", ".pdf", tempIn);
+                        pfd = openInputPfd(ctx, src.trim(), "", ".pdf", tempIn);
                         renderer = new PdfRenderer(pfd);
                         int count = renderer.getPageCount();
                         for (int i = 0; i < count; i++) {
@@ -1122,13 +1178,13 @@ public class VexzhaMediaPlugin extends Plugin {
                 String outName = !reqName.trim().isEmpty()
                     ? Sanitizer.sanitizeFilename(reqName.trim(), "vexzha_merged.pdf")
                     : ("vexzha_merged_" + pageNum + "p_" + System.currentTimeMillis() + ".pdf");
-                Publisher.SavedResult saved = publishTempFile(getContext(), outFile, outName, "application/pdf", subdir, storageTreeUri, false);
-                VexzhaNotifications.showComplete(getContext(), "pdfmerge_" + outName, saved.filename, saved.displayPath, saved.uri, saved.mime);
+                Publisher.SavedResult saved = publishTempFile(ctx, outFile, outName, "application/pdf", subdir, storageTreeUri, false);
+                VexzhaNotifications.showComplete(ctx, "pdfmerge_" + outName, saved.filename, saved.displayPath, saved.uri, saved.mime);
                 JSObject out = buildSavedResponse(saved, "pdfdocument");
                 out.put("pages", pageNum);
                 call.resolve(out);
-            } catch (Exception e) {
-                call.reject("PDF merge failed: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("PDF merge failed: " + Sanitizer.redactThrowable(e));
             } finally {
                 try { outDoc.close(); } catch (Exception ignored) {}
                 if (outFile != null && outFile.exists()) outFile.delete();
@@ -1186,13 +1242,18 @@ public class VexzhaMediaPlugin extends Plugin {
             return;
         }
         executor.execute(() -> {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
             File[] tempIn = new File[1];
             ParcelFileDescriptor pfd = null;
             PdfRenderer renderer = null;
             PdfDocument outDoc = new PdfDocument();
             File outFile = null;
             try {
-                pfd = openInputPfd(getContext(), srcInput, "", ".pdf", tempIn);
+                pfd = openInputPfd(ctx, srcInput, "", ".pdf", tempIn);
                 renderer = new PdfRenderer(pfd);
                 int total = renderer.getPageCount();
                 List<Integer> selected = parsePageSpec(pagesSpec, total, startPage, endPageOpt);
@@ -1226,7 +1287,7 @@ public class VexzhaMediaPlugin extends Plugin {
                     }
                 }
 
-                outFile = new File(getContext().getCacheDir(), "vexzha_split_" + System.currentTimeMillis() + ".pdf");
+                outFile = new File(ctx.getCacheDir(), "vexzha_split_" + System.currentTimeMillis() + ".pdf");
                 try (FileOutputStream fos = new FileOutputStream(outFile)) {
                     outDoc.writeTo(fos);
                 }
@@ -1235,13 +1296,13 @@ public class VexzhaMediaPlugin extends Plugin {
                 String outName = !reqName.trim().isEmpty()
                     ? Sanitizer.sanitizeFilename(reqName.trim(), "vexzha_split.pdf")
                     : ("vexzha_split_p" + firstP + "-" + lastP + ".pdf");
-                Publisher.SavedResult saved = publishTempFile(getContext(), outFile, outName, "application/pdf", subdir, storageTreeUri, false);
-                VexzhaNotifications.showComplete(getContext(), "pdfsplit_" + outName, saved.filename, saved.displayPath, saved.uri, saved.mime);
+                Publisher.SavedResult saved = publishTempFile(ctx, outFile, outName, "application/pdf", subdir, storageTreeUri, false);
+                VexzhaNotifications.showComplete(ctx, "pdfsplit_" + outName, saved.filename, saved.displayPath, saved.uri, saved.mime);
                 JSObject out = buildSavedResponse(saved, "pdfdocument");
                 out.put("pages", outNum);
                 call.resolve(out);
-            } catch (Exception e) {
-                call.reject("PDF split failed: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("PDF split failed: " + Sanitizer.redactThrowable(e));
             } finally {
                 try { outDoc.close(); } catch (Exception ignored) {}
                 try { if (renderer != null) renderer.close(); } catch (Exception ignored) {}
@@ -1264,11 +1325,16 @@ public class VexzhaMediaPlugin extends Plugin {
             return;
         }
         executor.execute(() -> {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
             PdfDocument outDoc = new PdfDocument();
             File outFile = null;
             int pageNum = 0;
             try {
-                ContentResolver cr = getContext().getContentResolver();
+                ContentResolver cr = ctx.getContentResolver();
                 for (int idx = 0; idx < inputs.length(); idx++) {
                     String src = inputs.getString(idx);
                     if (src == null || src.trim().isEmpty()) continue;
@@ -1309,20 +1375,20 @@ public class VexzhaMediaPlugin extends Plugin {
                     call.reject("No valid images decoded");
                     return;
                 }
-                outFile = new File(getContext().getCacheDir(), "vexzha_pack_" + System.currentTimeMillis() + ".pdf");
+                outFile = new File(ctx.getCacheDir(), "vexzha_pack_" + System.currentTimeMillis() + ".pdf");
                 try (FileOutputStream fos = new FileOutputStream(outFile)) {
                     outDoc.writeTo(fos);
                 }
                 String outName = !reqName.trim().isEmpty()
                     ? Sanitizer.sanitizeFilename(reqName.trim(), "vexzha_pack.pdf")
                     : ("vexzha_pack_" + pageNum + "p_" + System.currentTimeMillis() + ".pdf");
-                Publisher.SavedResult saved = publishTempFile(getContext(), outFile, outName, "application/pdf", subdir, storageTreeUri, false);
-                VexzhaNotifications.showComplete(getContext(), "img2pdf_" + outName, saved.filename, saved.displayPath, saved.uri, saved.mime);
+                Publisher.SavedResult saved = publishTempFile(ctx, outFile, outName, "application/pdf", subdir, storageTreeUri, false);
+                VexzhaNotifications.showComplete(ctx, "img2pdf_" + outName, saved.filename, saved.displayPath, saved.uri, saved.mime);
                 JSObject out = buildSavedResponse(saved, "pdfdocument");
                 out.put("pages", pageNum);
                 call.resolve(out);
-            } catch (Exception e) {
-                call.reject("Images to PDF failed: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("Images to PDF failed: " + Sanitizer.redactThrowable(e));
             } finally {
                 try { outDoc.close(); } catch (Exception ignored) {}
                 if (outFile != null && outFile.exists()) outFile.delete();
@@ -1374,13 +1440,18 @@ public class VexzhaMediaPlugin extends Plugin {
             return;
         }
         executor.execute(() -> {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
             File[] tempIn = new File[1];
             ParcelFileDescriptor pfd = null;
             PdfRenderer renderer = null;
             PdfDocument outDoc = null;
             File outFile = null;
             try {
-                pfd = openInputPfd(getContext(), srcInput, b64, ".pdf", tempIn);
+                pfd = openInputPfd(ctx, srcInput, b64, ".pdf", tempIn);
                 renderer = new PdfRenderer(pfd);
                 outDoc = new PdfDocument();
                 int count = renderer.getPageCount();
@@ -1411,16 +1482,16 @@ public class VexzhaMediaPlugin extends Plugin {
                     }
                 }
 
-                outFile = new File(getContext().getCacheDir(), "vexzha_compressed_" + System.currentTimeMillis() + ".pdf");
+                outFile = new File(ctx.getCacheDir(), "vexzha_compressed_" + System.currentTimeMillis() + ".pdf");
                 try (FileOutputStream fos = new FileOutputStream(outFile)) {
                     outDoc.writeTo(fos);
                 }
                 String outName = "vexzha_compressed_" + System.currentTimeMillis() + ".pdf";
-                Publisher.SavedResult saved = publishTempFile(getContext(), outFile, outName, "application/pdf", subdir, storageTreeUri, false);
-                VexzhaNotifications.showComplete(getContext(), "pdfcomp_" + outName, saved.filename, saved.displayPath, saved.uri, saved.mime);
+                Publisher.SavedResult saved = publishTempFile(ctx, outFile, outName, "application/pdf", subdir, storageTreeUri, false);
+                VexzhaNotifications.showComplete(ctx, "pdfcomp_" + outName, saved.filename, saved.displayPath, saved.uri, saved.mime);
                 call.resolve(buildSavedResponse(saved, "pdfrenderer"));
-            } catch (Exception e) {
-                call.reject("PDF compression failed: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("PDF compression failed: " + Sanitizer.redactThrowable(e));
             } finally {
                 try { if (outDoc != null) outDoc.close(); } catch (Exception ignored) {}
                 try { if (renderer != null) renderer.close(); } catch (Exception ignored) {}

@@ -51,6 +51,7 @@ public class VexzhaEnginePlugin extends Plugin {
     private static volatile boolean ffmpegAvailable = false;
     private static volatile boolean aria2cAvailable = false;
     private static volatile String ytdlpVersion = "";
+    private static volatile String initError = "";
 
     private static final ConcurrentHashMap<String, String> CANCEL_REASONS = new ConcurrentHashMap<>();
     private static final Set<String> ACTIVE_EXTRACTS = ConcurrentHashMap.newKeySet();
@@ -75,34 +76,56 @@ public class VexzhaEnginePlugin extends Plugin {
         return aria2cAvailable;
     }
 
+    public static String getInitError() {
+        return initError;
+    }
+
+    private static String describeThrowable(Throwable t) {
+        if (t == null) return "Unknown error";
+        String msg = t.getMessage();
+        if ((msg == null || msg.trim().isEmpty()) && t.getCause() != null) {
+            Throwable c = t.getCause();
+            msg = c.getClass().getSimpleName() + ": " + c.getMessage();
+        }
+        return Sanitizer.redactDiagnostic(t.getClass().getSimpleName() + ": " + (msg != null ? msg : "null"));
+    }
+
     public static boolean ensureInitialized(Context ctx) {
         if (ctx == null) return false;
         if (initialized && ytdlpReady) return true;
         synchronized (INIT_LOCK) {
             if (initialized && ytdlpReady) return true;
             Context appCtx = ctx.getApplicationContext();
+            if (appCtx == null) appCtx = ctx;
+            StringBuilder errSb = new StringBuilder();
             try {
                 YoutubeDL.getInstance().init(appCtx);
                 ytdlpReady = true;
                 try {
                     String ver = YoutubeDL.getInstance().version(appCtx);
                     ytdlpVersion = ver != null ? ver.trim() : "";
-                } catch (Exception ignored) {}
-            } catch (Exception e) {
+                } catch (Throwable ignored) {}
+            } catch (Throwable t) {
                 ytdlpReady = false;
+                errSb.append("yt-dlp: ").append(describeThrowable(t));
             }
             try {
                 FFmpeg.getInstance().init(appCtx);
                 ffmpegAvailable = FfmpegRunner.resolveFfmpegBinary(appCtx) != null;
-            } catch (Exception e) {
+            } catch (Throwable t) {
                 ffmpegAvailable = false;
+                if (errSb.length() > 0) errSb.append(" | ");
+                errSb.append("ffmpeg: ").append(describeThrowable(t));
             }
             try {
                 Aria2c.getInstance().init(appCtx);
                 aria2cAvailable = true;
-            } catch (Exception e) {
+            } catch (Throwable t) {
                 aria2cAvailable = false;
+                if (errSb.length() > 0) errSb.append(" | ");
+                errSb.append("aria2c: ").append(describeThrowable(t));
             }
+            initError = errSb.toString();
             initialized = true;
             return ytdlpReady;
         }
@@ -201,6 +224,9 @@ public class VexzhaEnginePlugin extends Plugin {
         out.put("aria2cAvailable", aria2cAvailable);
         out.put("galleryDlAvailable", gdl);
         out.put("curlCffiAvailable", cffi);
+        if (!initError.isEmpty()) {
+            out.put("initError", initError);
+        }
         out.put("engines", engines);
         return out;
     }
@@ -264,7 +290,7 @@ public class VexzhaEnginePlugin extends Plugin {
         String processId
     ) throws Exception {
         if (!ensureInitialized(ctx)) {
-            throw new IllegalStateException("YoutubeDL engine failed to initialize");
+            throw new IllegalStateException("YoutubeDL engine failed to initialize" + (!initError.isEmpty() ? (": " + initError) : ""));
         }
         String effectiveCookie = (cookieHeader != null && !cookieHeader.trim().isEmpty())
             ? cookieHeader.trim()
@@ -312,11 +338,11 @@ public class VexzhaEnginePlugin extends Plugin {
             out.put("ok", true);
             out.put("data", data);
             return out;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             if (CANCEL_REASONS.containsKey(pid) || isCanceledException(e)) {
                 throw new Publisher.CanceledException("Download cancelled");
             }
-            throw new IllegalStateException(Sanitizer.redactDiagnostic(e.getMessage()), e);
+            throw new IllegalStateException(describeThrowable(e), e);
         } finally {
             ACTIVE_EXTRACTS.remove(pid);
             CANCEL_REASONS.remove(pid);
@@ -389,46 +415,49 @@ public class VexzhaEnginePlugin extends Plugin {
         DownloadForegroundService.StateObserver stateEmitter
     ) throws Exception {
         if (!ensureInitialized(ctx)) {
-            throw new IllegalStateException("YoutubeDL engine failed to initialize");
+            throw new IllegalStateException("YoutubeDL engine failed to initialize" + (!initError.isEmpty() ? (": " + initError) : ""));
         }
         String effectiveCookie = (cookieHeader != null && !cookieHeader.trim().isEmpty())
             ? cookieHeader.trim()
             : VxImageProxy.resolveCookieForUrl(ctx, url);
 
         File stageDir = new File(new File(ctx.getCacheDir(), "ytdlp_stage"), Sanitizer.sanitizeFilename(taskId, "task"));
-        if (!stageDir.exists()) stageDir.mkdirs();
-
         File cookieFile = null;
         String labelName = (filename != null && !filename.trim().isEmpty()) ? filename.trim() : "media";
         String initialEngine = (useAria2c && aria2cAvailable) ? "aria2c" : "yt-dlp";
-        JobRegistry reg = JobRegistry.getInstance(ctx);
-        CANCEL_REASONS.remove(taskId);
-
-        JobRegistry.JobRecord startRec = reg.startJob(
-            taskId, "engine", initialEngine, labelName, audioOnly ? "audio/mp4" : "video/mp4"
-        );
-        if (stateEmitter != null && startRec != null) {
-            stateEmitter.onStateChanged(JobRegistry.buildStatePayload(startRec));
-        }
-        if (progressRelay != null) {
-            progressRelay.onProgress("fetching", 0L, 0L, 0, 0L, -1L, initialEngine);
-        }
-
-        DownloadForegroundService.acquire(
-            ctx,
-            "engine",
-            taskId,
-            "Downloading " + labelName,
-            "Starting engine...",
-            0,
-            reason -> {
-                CANCEL_REASONS.put(taskId, reason);
-                DownloadForegroundService.killTaskProcessTree(taskId);
-                Publisher.deleteRecursively(stageDir);
-            }
-        );
+        JobRegistry reg = null;
+        boolean serviceAcquired = false;
 
         try {
+            if (!stageDir.exists()) stageDir.mkdirs();
+            reg = JobRegistry.getInstance(ctx);
+            final JobRegistry activeReg = reg;
+            CANCEL_REASONS.remove(taskId);
+
+            JobRegistry.JobRecord startRec = reg.startJob(
+                taskId, "engine", initialEngine, labelName, audioOnly ? "audio/mp4" : "video/mp4"
+            );
+            if (stateEmitter != null && startRec != null) {
+                stateEmitter.onStateChanged(JobRegistry.buildStatePayload(startRec));
+            }
+            if (progressRelay != null) {
+                progressRelay.onProgress("fetching", 0L, 0L, 0, 0L, -1L, initialEngine);
+            }
+
+            DownloadForegroundService.acquire(
+                ctx,
+                "engine",
+                taskId,
+                "Downloading " + labelName,
+                "Starting engine...",
+                0,
+                reason -> {
+                    CANCEL_REASONS.put(taskId, reason);
+                    DownloadForegroundService.killTaskProcessTree(taskId);
+                    Publisher.deleteRecursively(stageDir);
+                }
+            );
+            serviceAcquired = true;
             YoutubeDLRequest request = new YoutubeDLRequest(url);
             request.addOption("--no-mtime");
             request.addOption("--newline");
@@ -463,7 +492,9 @@ public class VexzhaEnginePlugin extends Plugin {
                 request.addOption("--merge-output-format", effMerge);
             }
 
-            if (useAria2c && aria2cAvailable) {
+            String lowUrl = url != null ? url.toLowerCase(Locale.US) : "";
+            boolean isManifestUrl = lowUrl.contains(".m3u8") || lowUrl.contains(".mpd");
+            if (useAria2c && aria2cAvailable && !isManifestUrl) {
                 request.addOption("--downloader", "aria2c");
                 request.addOption("--downloader-args", "aria2c:-x 8 -k 1M");
             }
@@ -503,14 +534,14 @@ public class VexzhaEnginePlugin extends Plugin {
 
                 if (isMergingLine && !enteredMerge[0]) {
                     enteredMerge[0] = true;
-                    JobRegistry.JobRecord mRec = reg.transitionState(taskId, JobRegistry.STATE_MERGING, JobRegistry.REASON_NONE, null);
+                    JobRegistry.JobRecord mRec = activeReg.transitionState(taskId, JobRegistry.STATE_MERGING, JobRegistry.REASON_NONE, null);
                     if (stateEmitter != null && mRec != null) {
                         stateEmitter.onStateChanged(JobRegistry.buildStatePayload(mRec));
                     }
                 }
 
                 int pct = Math.max(0, Math.min(99, Math.round(p)));
-                reg.updateProgressInMemory(taskId, phase, 0L, 0L, pct);
+                activeReg.updateProgressInMemory(taskId, phase, 0L, 0L, pct);
 
                 if (legacyRelay != null) {
                     legacyRelay.onProgress(p, eta, msg);
@@ -573,34 +604,42 @@ public class VexzhaEnginePlugin extends Plugin {
             out.put("bytes", saved.bytes);
             return out;
         } catch (Publisher.IntegrityException ie) {
-            String diag = Sanitizer.redactDiagnostic(ie.getMessage());
-            JobRegistry.JobRecord errRec = reg.markError(taskId, ie.reasonCode, diag);
-            if (stateEmitter != null && errRec != null) stateEmitter.onStateChanged(JobRegistry.buildStatePayload(errRec));
+            String diag = describeThrowable(ie);
+            if (reg != null) {
+                JobRegistry.JobRecord errRec = reg.markError(taskId, ie.reasonCode, diag);
+                if (stateEmitter != null && errRec != null) stateEmitter.onStateChanged(JobRegistry.buildStatePayload(errRec));
+            }
             VexzhaNotifications.showFailed(ctx, taskId, labelName, diag);
             throw new IllegalStateException("Integrity check failed: " + diag, ie);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             boolean cancelled = CANCEL_REASONS.containsKey(taskId)
                 || (e instanceof Publisher.CanceledException)
                 || isCanceledException(e);
             if (cancelled) {
                 String reason = CANCEL_REASONS.getOrDefault(taskId, JobRegistry.REASON_USER_CANCEL);
-                JobRegistry.JobRecord cancelRec = reg.markCanceled(taskId, reason);
-                if (stateEmitter != null && cancelRec != null) {
-                    stateEmitter.onStateChanged(JobRegistry.buildStatePayload(cancelRec));
+                if (reg != null) {
+                    JobRegistry.JobRecord cancelRec = reg.markCanceled(taskId, reason);
+                    if (stateEmitter != null && cancelRec != null) {
+                        stateEmitter.onStateChanged(JobRegistry.buildStatePayload(cancelRec));
+                    }
                 }
                 throw new Publisher.CanceledException("Download cancelled");
             }
-            String diag = Sanitizer.redactDiagnostic(e.getMessage());
+            String diag = describeThrowable(e);
             String reason = inferErrorReasonFromMessage(diag);
-            JobRegistry.JobRecord errRec = reg.markError(taskId, reason, diag);
-            if (stateEmitter != null && errRec != null) {
-                stateEmitter.onStateChanged(JobRegistry.buildStatePayload(errRec));
+            if (reg != null) {
+                JobRegistry.JobRecord errRec = reg.markError(taskId, reason, diag);
+                if (stateEmitter != null && errRec != null) {
+                    stateEmitter.onStateChanged(JobRegistry.buildStatePayload(errRec));
+                }
             }
             VexzhaNotifications.showFailed(ctx, taskId, labelName, diag);
             throw new IllegalStateException(diag, e);
         } finally {
             CANCEL_REASONS.remove(taskId);
-            DownloadForegroundService.release(ctx, "engine", taskId);
+            if (serviceAcquired) {
+                DownloadForegroundService.release(ctx, "engine", taskId);
+            }
             if (cookieFile != null && cookieFile.exists()) {
                 cookieFile.delete();
             }
@@ -686,8 +725,8 @@ public class VexzhaEnginePlugin extends Plugin {
             try {
                 JSONObject status = getEngineStatusJson(getContext());
                 call.resolve(JSObject.fromJSONObject(status));
-            } catch (Exception e) {
-                call.reject("Engine status error: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("Engine status error: " + describeThrowable(e));
             }
         });
     }
@@ -709,8 +748,8 @@ public class VexzhaEnginePlugin extends Plugin {
                 call.resolve(JSObject.fromJSONObject(res));
             } catch (Publisher.CanceledException ce) {
                 call.reject("Download cancelled");
-            } catch (Exception e) {
-                call.reject("yt-dlp extract failed: " + Sanitizer.redactDiagnostic(e.getMessage()));
+            } catch (Throwable e) {
+                call.reject("yt-dlp extract failed: " + describeThrowable(e));
             }
         });
     }
@@ -782,8 +821,8 @@ public class VexzhaEnginePlugin extends Plugin {
                 call.resolve(JSObject.fromJSONObject(res));
             } catch (Publisher.CanceledException ce) {
                 call.reject("Download cancelled");
-            } catch (Exception e) {
-                call.reject("yt-dlp download failed: " + Sanitizer.redactDiagnostic(e.getMessage()));
+            } catch (Throwable e) {
+                call.reject("yt-dlp download failed: " + describeThrowable(e));
             }
         });
     }
@@ -833,8 +872,8 @@ public class VexzhaEnginePlugin extends Plugin {
                 out.put("packUpdated", packUpdated);
                 out.put("packSha256", packSha);
                 call.resolve(out);
-            } catch (Exception e) {
-                call.reject("Extractor update failed: " + Sanitizer.redactDiagnostic(e.getMessage()));
+            } catch (Throwable e) {
+                call.reject("Extractor update failed: " + describeThrowable(e));
             }
         });
     }

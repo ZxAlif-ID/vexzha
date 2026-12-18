@@ -110,8 +110,8 @@ public class ShareActivity extends AppCompatActivity {
                         out.put("ok", false);
                     }
                     resolveShareCall(reqId, out, null);
-                } catch (Exception e) {
-                    resolveShareCall(reqId, null, e.getMessage());
+                } catch (Throwable e) {
+                    resolveShareCall(reqId, null, Sanitizer.redactThrowable(e));
                 }
             }
         );
@@ -129,12 +129,13 @@ public class ShareActivity extends AppCompatActivity {
         try {
             CookieManager.getInstance().setAcceptCookie(true);
             CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
 
         webView.addJavascriptInterface(new ShareJsBridge(), "VexzhaShare");
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                if (isFinishing() || isDestroyed() || req == null) return true;
                 Uri u = req.getUrl();
                 String host = u != null && u.getHost() != null ? u.getHost() : "";
                 return !("localhost".equalsIgnoreCase(host) || "127.0.0.1".equalsIgnoreCase(host));
@@ -152,7 +153,7 @@ public class ShareActivity extends AppCompatActivity {
                 }
                 String path = u.getPath();
                 if (path == null || path.isEmpty() || "/".equals(path)) path = "/share.html";
-                if (path.contains("..")) return new WebResourceResponse("text/plain", "utf-8", null);
+                if (path.contains("..")) return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
                 String assetPath = "public" + (path.startsWith("/") ? path : "/" + path);
                 try {
                     InputStream is = getAssets().open(assetPath);
@@ -169,19 +170,21 @@ public class ShareActivity extends AppCompatActivity {
                     }
                     return new WebResourceResponse(mimeForAsset(assetPath), "utf-8", is);
                 } catch (Exception e) {
-                    return new WebResourceResponse("text/plain", "utf-8", null);
+                    return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
                 }
             }
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                if (isFinishing() || isDestroyed()) return;
                 injectNativeShim(view);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                if (isFinishing() || isDestroyed()) return;
                 injectNativeShim(view);
             }
         });
@@ -366,7 +369,9 @@ public class ShareActivity extends AppCompatActivity {
             + (err != null ? JSONObject.quote(err) : "null")
             + ");";
         runOnUiThread(() -> {
-            if (webView != null) webView.evaluateJavascript(js, null);
+            if (!isFinishing() && !isDestroyed() && webView != null) {
+                webView.evaluateJavascript(js, null);
+            }
         });
     }
 
@@ -376,7 +381,9 @@ public class ShareActivity extends AppCompatActivity {
             + (payload != null ? payload.toString() : "{}")
             + ");";
         runOnUiThread(() -> {
-            if (webView != null) webView.evaluateJavascript(js, null);
+            if (!isFinishing() && !isDestroyed() && webView != null) {
+                webView.evaluateJavascript(js, null);
+            }
         });
     }
 
@@ -413,6 +420,7 @@ public class ShareActivity extends AppCompatActivity {
         DownloadForegroundService.removeStateObserver(stateObserver);
         executor.shutdownNow();
         if (webView != null) {
+            try { webView.stopLoading(); } catch (Throwable ignored) {}
             webView.destroy();
             webView = null;
         }
@@ -432,8 +440,13 @@ public class ShareActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void nativeCall(String reqId, String qualifiedMethod, String argsJson) {
-            executor.execute(() -> {
-                try {
+            if (isFinishing() || isDestroyed() || executor.isShutdown()) {
+                resolveShareCall(reqId, null, "Share activity closed");
+                return;
+            }
+            try {
+                executor.execute(() -> {
+                    try {
                     JSONObject args = new JSONObject(argsJson != null ? argsJson : "{}");
                     String method = qualifiedMethod != null && qualifiedMethod.contains(":")
                         ? qualifiedMethod.substring(qualifiedMethod.indexOf(':') + 1)
@@ -447,6 +460,9 @@ public class ShareActivity extends AppCompatActivity {
                         String taskId = args.optString("taskId", "");
                         boolean cancelled = cancelShareTask(taskId, JobRegistry.REASON_USER_CANCEL);
                         if (VexzhaEnginePlugin.cancelTaskInternal(ShareActivity.this, taskId, JobRegistry.REASON_USER_CANCEL)) {
+                            cancelled = true;
+                        }
+                        if (VexzhaMediaPlugin.cancelTaskInternal(ShareActivity.this, taskId, JobRegistry.REASON_USER_CANCEL)) {
                             cancelled = true;
                         }
                         JSONObject out = new JSONObject();
@@ -492,14 +508,40 @@ public class ShareActivity extends AppCompatActivity {
                         Intent intent = new Intent(ShareActivity.this, VexzhaCookieActivity.class);
                         intent.putExtra("domain", args.optString("domain", ""));
                         intent.putExtra("url", args.optString("url", ""));
-                        runOnUiThread(() -> subActivityLauncher.launch(intent));
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) {
+                                pendingSubReqId = null;
+                                pendingSubKind = null;
+                                return;
+                            }
+                            try {
+                                subActivityLauncher.launch(intent);
+                            } catch (Throwable e) {
+                                pendingSubReqId = null;
+                                pendingSubKind = null;
+                                resolveShareCall(reqId, null, Sanitizer.redactThrowable(e));
+                            }
+                        });
                     } else if ("openLiveSniffer".equals(method)) {
                         pendingSubReqId = reqId;
                         pendingSubKind = "sniffer";
                         Intent intent = new Intent(ShareActivity.this, VexzhaSnifferActivity.class);
                         intent.putExtra("url", args.optString("url", "https://"));
                         intent.putExtra("autoGrab", args.optBoolean("autoGrab", false));
-                        runOnUiThread(() -> subActivityLauncher.launch(intent));
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) {
+                                pendingSubReqId = null;
+                                pendingSubKind = null;
+                                return;
+                            }
+                            try {
+                                subActivityLauncher.launch(intent);
+                            } catch (Throwable e) {
+                                pendingSubReqId = null;
+                                pendingSubKind = null;
+                                resolveShareCall(reqId, null, Sanitizer.redactThrowable(e));
+                            }
+                        });
                     } else if ("getEngineStatus".equals(method)) {
                         resolveShareCall(reqId, VexzhaEnginePlugin.getEngineStatusJson(ShareActivity.this), null);
                     } else if ("extractWithYtDlp".equals(method)) {
@@ -528,6 +570,8 @@ public class ShareActivity extends AppCompatActivity {
                             args.optString("storageTreeUri", ""),
                             args.optBoolean("saveToPhotos", true),
                             args.optString("mergeFormat", "mp4"),
+                            args.optBoolean("embedSubs", false),
+                            args.optBoolean("embedThumb", false),
                             null,
                             (phase, bytes, total, percent, speedBps, etaSeconds, engine) -> {
                                 long now = System.currentTimeMillis();
@@ -552,10 +596,13 @@ public class ShareActivity extends AppCompatActivity {
                     } else {
                         resolveShareCall(reqId, null, "Unsupported method: " + qualifiedMethod);
                     }
-                } catch (Exception e) {
-                    resolveShareCall(reqId, null, e.getMessage() != null ? Sanitizer.redactDiagnostic(e.getMessage()) : "Native share call failed");
+                } catch (Throwable e) {
+                    resolveShareCall(reqId, null, Sanitizer.redactThrowable(e));
                 }
             });
+            } catch (java.util.concurrent.RejectedExecutionException rex) {
+                resolveShareCall(reqId, null, "Share activity closed");
+            }
         }
 
         private boolean cancelShareTask(String taskId, String reason) {
@@ -648,15 +695,30 @@ public class ShareActivity extends AppCompatActivity {
             }
             pendingSubReqId = reqId;
             pendingSubKind = "pick";
-            runOnUiThread(() -> subActivityLauncher.launch(intent));
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    pendingSubReqId = null;
+                    pendingSubKind = null;
+                    return;
+                }
+                try {
+                    subActivityLauncher.launch(intent);
+                } catch (Throwable e) {
+                    pendingSubReqId = null;
+                    pendingSubKind = null;
+                    resolveShareCall(reqId, null, "No file picker available: " + Sanitizer.redactThrowable(e));
+                }
+            });
         }
 
         private void handleSetSystemBarAppearance(String reqId, JSONObject args) {
             boolean isDark = args.optBoolean("isDark", false);
             String canvasHex = args.optString("canvasHex", "");
             runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
                 try {
                     Window window = getWindow();
+                    if (window == null) return;
                     WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
                     if (controller != null) {
                         boolean lightBars = !isDark;
@@ -672,8 +734,8 @@ public class ShareActivity extends AppCompatActivity {
                     out.put("ok", true);
                     out.put("isDark", isDark);
                     resolveShareCall(reqId, out, null);
-                } catch (Exception e) {
-                    resolveShareCall(reqId, null, e.getMessage());
+                } catch (Throwable e) {
+                    resolveShareCall(reqId, null, Sanitizer.redactThrowable(e));
                 }
             });
         }
@@ -723,121 +785,129 @@ public class ShareActivity extends AppCompatActivity {
             String storageTreeUri = args.optString("storageTreeUri", "");
             JSONObject headers = args.optJSONObject("headers");
 
-            Request.Builder rb = new Request.Builder().url(url);
-            boolean hasUa = false;
-            if (headers != null) {
-                Iterator<String> keys = headers.keys();
-                while (keys.hasNext()) {
-                    String k = keys.next();
-                    String v = headers.optString(k, "");
-                    if (!v.isEmpty()) {
-                        rb.header(k, v);
-                        if ("user-agent".equalsIgnoreCase(k)) hasUa = true;
+            JobRegistry reg = null;
+            Call okCall = null;
+            File staged = null;
+            boolean serviceAcquired = false;
+            try {
+                Request.Builder rb = new Request.Builder().url(url);
+                boolean hasUa = false;
+                if (headers != null) {
+                    Iterator<String> keys = headers.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        String v = headers.optString(k, "");
+                        if (!v.isEmpty()) {
+                            rb.header(k, v);
+                            if ("user-agent".equalsIgnoreCase(k)) hasUa = true;
+                        }
                     }
                 }
-            }
-            if (!hasUa) rb.header("User-Agent", DEFAULT_MOBILE_UA);
+                if (!hasUa) rb.header("User-Agent", DEFAULT_MOBILE_UA);
 
-            JobRegistry reg = JobRegistry.getInstance(ShareActivity.this);
-            cancelReasons.remove(taskId);
-            emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.startJob(taskId, "share", "http", filename, mime)));
-            emitShareProgress(taskId, "fetching", 0L, 0L, 0, 0L, -1L, "http");
+                reg = JobRegistry.getInstance(ShareActivity.this);
+                final JobRegistry activeReg = reg;
+                cancelReasons.remove(taskId);
+                emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.startJob(taskId, "share", "http", filename, mime)));
+                emitShareProgress(taskId, "fetching", 0L, 0L, 0, 0L, -1L, "http");
 
-            DownloadForegroundService.acquire(
-                ShareActivity.this,
-                "share",
-                taskId,
-                "Downloading " + filename,
-                "Connecting...",
-                0,
-                reason -> {
-                    cancelReasons.put(taskId, reason);
-                    Call c = inflightCalls.get(taskId);
-                    if (c != null) c.cancel();
-                }
-            );
-
-            Call okCall = http.newCall(rb.build());
-            inflightCalls.put(taskId, okCall);
-            File staged = null;
-            try (Response resp = okCall.execute()) {
-                if (!resp.isSuccessful() || resp.body() == null) {
-                    int code = resp.code();
-                    String reason = JobRegistry.mapHttpStatusToReason(code);
-                    String errMsg = "Download HTTP " + code;
-                    emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.markError(taskId, reason, errMsg)));
-                    VexzhaNotifications.showFailed(ShareActivity.this, taskId, filename, errMsg);
-                    resolveShareCall(reqId, null, errMsg);
-                    return;
-                }
-                String respCt = resp.header("Content-Type", mime);
-                String resolvedMime = MediaPaths.inferMime(filename, respCt);
-                long totalBytes = resp.body().contentLength();
-                final long startMs = System.currentTimeMillis();
-                final long[] lastEmit = {0L};
-
-                staged = Publisher.createStagingFile(ShareActivity.this, taskId, filename);
-                Publisher.streamToStaging(
-                    resp.body().byteStream(),
-                    staged,
-                    totalBytes,
-                    respCt,
-                    resolvedMime,
-                    filename,
-                    (loaded, total) -> {
-                        if (okCall.isCanceled() || cancelReasons.containsKey(taskId)) return;
-                        long now = System.currentTimeMillis();
-                        if (now - lastEmit[0] < PROGRESS_THROTTLE_MS) return;
-                        lastEmit[0] = now;
-                        int pct = total > 0 ? (int) Math.min(99L, Math.round((loaded * 100.0) / total)) : 35;
-                        double sec = Math.max(0.1, (now - startMs) / 1000.0);
-                        long speedBps = Math.round(loaded / sec);
-                        long etaSec = (total > 0 && speedBps > 0) ? Math.max(0L, (total - loaded) / speedBps) : -1L;
-                        reg.updateProgressInMemory(taskId, "downloading", loaded, Math.max(0L, total), pct);
-                        emitShareProgress(taskId, "downloading", loaded, total, pct, speedBps, etaSec, "http");
-                        DownloadForegroundService.updateProgress(
-                            ShareActivity.this, "share", taskId, "Downloading " + filename,
-                            total > 0 ? (pct + "%") : ((loaded / 1024) + " KB"), pct
-                        );
-                    },
-                    () -> okCall.isCanceled() || cancelReasons.containsKey(taskId)
+                DownloadForegroundService.acquire(
+                    ShareActivity.this,
+                    "share",
+                    taskId,
+                    "Downloading " + filename,
+                    "Connecting...",
+                    0,
+                    reason -> {
+                        cancelReasons.put(taskId, reason);
+                        Call c = inflightCalls.get(taskId);
+                        if (c != null) c.cancel();
+                    }
                 );
+                serviceAcquired = true;
 
-                emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.transitionState(taskId, JobRegistry.STATE_VERIFYING, JobRegistry.REASON_NONE, null)));
-                emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.transitionState(taskId, JobRegistry.STATE_PUBLISHING, JobRegistry.REASON_NONE, null)));
+                okCall = http.newCall(rb.build());
+                inflightCalls.put(taskId, okCall);
+                final Call activeCall = okCall;
+                try (Response resp = okCall.execute()) {
+                    if (!resp.isSuccessful() || resp.body() == null) {
+                        int code = resp.code();
+                        String reason = JobRegistry.mapHttpStatusToReason(code);
+                        String errMsg = "Download HTTP " + code;
+                        emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.markError(taskId, reason, errMsg)));
+                        VexzhaNotifications.showFailed(ShareActivity.this, taskId, filename, errMsg);
+                        resolveShareCall(reqId, null, errMsg);
+                        return;
+                    }
+                    String respCt = resp.header("Content-Type", mime);
+                    String resolvedMime = MediaPaths.inferMime(filename, respCt);
+                    long totalBytes = resp.body().contentLength();
+                    final long startMs = System.currentTimeMillis();
+                    final long[] lastEmit = {0L};
 
-                Publisher.PublishRequest pubReq = new Publisher.PublishRequest(
-                    filename, resolvedMime, respCt, subdir, storageTreeUri, saveToPhotos
-                );
-                Publisher.SavedResult saved = Publisher.publishStagedFile(ShareActivity.this, staged, pubReq);
+                    staged = Publisher.createStagingFile(ShareActivity.this, taskId, filename);
+                    Publisher.streamToStaging(
+                        resp.body().byteStream(),
+                        staged,
+                        totalBytes,
+                        respCt,
+                        resolvedMime,
+                        filename,
+                        (loaded, total) -> {
+                            if (activeCall.isCanceled() || cancelReasons.containsKey(taskId)) return;
+                            long now = System.currentTimeMillis();
+                            if (now - lastEmit[0] < PROGRESS_THROTTLE_MS) return;
+                            lastEmit[0] = now;
+                            int pct = total > 0 ? (int) Math.min(99L, Math.round((loaded * 100.0) / total)) : 35;
+                            double sec = Math.max(0.1, (now - startMs) / 1000.0);
+                            long speedBps = Math.round(loaded / sec);
+                            long etaSec = (total > 0 && speedBps > 0) ? Math.max(0L, (total - loaded) / speedBps) : -1L;
+                            activeReg.updateProgressInMemory(taskId, "downloading", loaded, Math.max(0L, total), pct);
+                            emitShareProgress(taskId, "downloading", loaded, total, pct, speedBps, etaSec, "http");
+                            DownloadForegroundService.updateProgress(
+                                ShareActivity.this, "share", taskId, "Downloading " + filename,
+                                total > 0 ? (pct + "%") : ((loaded / 1024) + " KB"), pct
+                            );
+                        },
+                        () -> activeCall.isCanceled() || cancelReasons.containsKey(taskId)
+                    );
 
-                emitShareEvent("downloadState", JobRegistry.buildStatePayload(
-                    reg.markCompleted(taskId, saved.uri.toString(), saved.displayPath, saved.filename, saved.mime, saved.bytes)
-                ));
-                VexzhaNotifications.showComplete(ShareActivity.this, taskId, saved.filename, saved.displayPath, saved.uri, saved.mime);
+                    emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.transitionState(taskId, JobRegistry.STATE_VERIFYING, JobRegistry.REASON_NONE, null)));
+                    emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.transitionState(taskId, JobRegistry.STATE_PUBLISHING, JobRegistry.REASON_NONE, null)));
 
-                JSONObject out = new JSONObject();
-                out.put("ok", true);
-                out.put("bytes", saved.bytes);
-                out.put("filename", saved.filename);
-                out.put("uri", saved.uri.toString());
-                out.put("path", saved.uri.toString());
-                out.put("displayPath", saved.displayPath);
-                out.put("mime", saved.mime);
-                resolveShareCall(reqId, out, null);
+                    Publisher.PublishRequest pubReq = new Publisher.PublishRequest(
+                        filename, resolvedMime, respCt, subdir, storageTreeUri, saveToPhotos
+                    );
+                    Publisher.SavedResult saved = Publisher.publishStagedFile(ShareActivity.this, staged, pubReq);
+
+                    emitShareEvent("downloadState", JobRegistry.buildStatePayload(
+                        reg.markCompleted(taskId, saved.uri.toString(), saved.displayPath, saved.filename, saved.mime, saved.bytes)
+                    ));
+                    VexzhaNotifications.showComplete(ShareActivity.this, taskId, saved.filename, saved.displayPath, saved.uri, saved.mime);
+
+                    JSONObject out = new JSONObject();
+                    out.put("ok", true);
+                    out.put("bytes", saved.bytes);
+                    out.put("filename", saved.filename);
+                    out.put("uri", saved.uri.toString());
+                    out.put("path", saved.uri.toString());
+                    out.put("displayPath", saved.displayPath);
+                    out.put("mime", saved.mime);
+                    resolveShareCall(reqId, out, null);
+                }
             } catch (Publisher.IntegrityException ie) {
-                String diag = Sanitizer.redactDiagnostic(ie.getMessage());
-                emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.markError(taskId, ie.reasonCode, diag)));
+                String diag = Sanitizer.redactThrowable(ie);
+                if (reg != null) emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.markError(taskId, ie.reasonCode, diag)));
                 VexzhaNotifications.showFailed(ShareActivity.this, taskId, filename, diag);
                 resolveShareCall(reqId, null, "Integrity check failed: " + diag);
-            } catch (Exception e) {
-                if (okCall.isCanceled() || (e instanceof Publisher.CanceledException) || cancelReasons.containsKey(taskId)) {
+            } catch (Throwable e) {
+                if ((okCall != null && okCall.isCanceled()) || (e instanceof Publisher.CanceledException) || cancelReasons.containsKey(taskId)) {
                     String reason = cancelReasons.getOrDefault(taskId, JobRegistry.REASON_USER_CANCEL);
-                    emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.markCanceled(taskId, reason)));
+                    if (reg != null) emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.markCanceled(taskId, reason)));
                     resolveShareCall(reqId, null, "Download cancelled");
                 } else {
-                    String diag = Sanitizer.redactDiagnostic(e.getMessage());
-                    emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.markError(taskId, JobRegistry.REASON_NONE, diag)));
+                    String diag = Sanitizer.redactThrowable(e);
+                    if (reg != null) emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.markError(taskId, JobRegistry.REASON_NONE, diag)));
                     VexzhaNotifications.showFailed(ShareActivity.this, taskId, filename, diag);
                     resolveShareCall(reqId, null, diag);
                 }
@@ -846,7 +916,9 @@ public class ShareActivity extends AppCompatActivity {
                 cancelReasons.remove(taskId);
                 Publisher.deleteTempFilesForTask(ShareActivity.this, taskId);
                 if (staged != null && staged.exists()) staged.delete();
-                DownloadForegroundService.release(ShareActivity.this, "share", taskId);
+                if (serviceAcquired) {
+                    DownloadForegroundService.release(ShareActivity.this, "share", taskId);
+                }
             }
         }
 
@@ -905,32 +977,38 @@ public class ShareActivity extends AppCompatActivity {
                 return;
             }
 
-            JobRegistry reg = JobRegistry.getInstance(ShareActivity.this);
-            cancelReasons.remove(taskId);
-            FfmpegRunner.clearCancelFlag(taskId);
-            emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.startJob(taskId, "share", "ffmpeg", filename, "video/mp4")));
-            emitShareProgress(taskId, "fetching", 0L, 0L, 0, 0L, -1L, "http");
-
-            DownloadForegroundService.acquire(
-                ShareActivity.this,
-                "share",
-                taskId,
-                "Preparing " + filename,
-                "Downloading streams...",
-                0,
-                reason -> {
-                    cancelReasons.put(taskId, reason);
-                    Call active = inflightCalls.remove(taskId);
-                    if (active != null) active.cancel();
-                    FfmpegRunner.cancel(taskId);
-                }
-            );
-
-            File tmpV = File.createTempFile("sh_v_", ".mp4", getCacheDir());
-            String aSuffix = !audioExtHint.isEmpty() ? ("." + audioExtHint.replace(".", "")) : ".m4a";
-            File tmpA = File.createTempFile("sh_a_", aSuffix, getCacheDir());
-            File tmpOut = File.createTempFile("sh_out_", ".mp4", getCacheDir());
+            JobRegistry reg = null;
+            boolean serviceAcquired = false;
+            File tmpV = null;
+            File tmpA = null;
+            File tmpOut = null;
             try {
+                reg = JobRegistry.getInstance(ShareActivity.this);
+                cancelReasons.remove(taskId);
+                FfmpegRunner.clearCancelFlag(taskId);
+                emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.startJob(taskId, "share", "ffmpeg", filename, "video/mp4")));
+                emitShareProgress(taskId, "fetching", 0L, 0L, 0, 0L, -1L, "http");
+
+                DownloadForegroundService.acquire(
+                    ShareActivity.this,
+                    "share",
+                    taskId,
+                    "Preparing " + filename,
+                    "Downloading streams...",
+                    0,
+                    reason -> {
+                        cancelReasons.put(taskId, reason);
+                        Call active = inflightCalls.remove(taskId);
+                        if (active != null) active.cancel();
+                        FfmpegRunner.cancel(taskId);
+                    }
+                );
+                serviceAcquired = true;
+
+                tmpV = File.createTempFile("sh_v_", ".mp4", getCacheDir());
+                String aSuffix = !audioExtHint.isEmpty() ? ("." + audioExtHint.replace(".", "")) : ".m4a";
+                tmpA = File.createTempFile("sh_a_", aSuffix, getCacheDir());
+                tmpOut = File.createTempFile("sh_out_", ".mp4", getCacheDir());
                 downloadToFile(taskId, vUrl, headers, tmpV, "video/mp4");
                 downloadToFile(taskId, aUrl, headers, tmpA, !audioMimeHint.isEmpty() ? audioMimeHint : "audio/mp4");
 
@@ -992,24 +1070,26 @@ public class ShareActivity extends AppCompatActivity {
                 out.put("mime", saved.mime);
                 out.put("bytes", saved.bytes);
                 resolveShareCall(reqId, out, null);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 if ((e instanceof Publisher.CanceledException) || cancelReasons.containsKey(taskId)) {
                     String reason = cancelReasons.getOrDefault(taskId, JobRegistry.REASON_USER_CANCEL);
-                    emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.markCanceled(taskId, reason)));
+                    if (reg != null) emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.markCanceled(taskId, reason)));
                     resolveShareCall(reqId, null, "Download cancelled");
                 } else {
-                    String diag = Sanitizer.redactDiagnostic(e.getMessage());
-                    emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.markError(taskId, JobRegistry.REASON_NONE, diag)));
+                    String diag = Sanitizer.redactThrowable(e);
+                    if (reg != null) emitShareEvent("downloadState", JobRegistry.buildStatePayload(reg.markError(taskId, JobRegistry.REASON_NONE, diag)));
                     resolveShareCall(reqId, null, diag);
                 }
             } finally {
                 inflightCalls.remove(taskId);
                 cancelReasons.remove(taskId);
                 FfmpegRunner.clearCancelFlag(taskId);
-                DownloadForegroundService.release(ShareActivity.this, "share", taskId);
-                tmpV.delete();
-                tmpA.delete();
-                tmpOut.delete();
+                if (serviceAcquired) {
+                    DownloadForegroundService.release(ShareActivity.this, "share", taskId);
+                }
+                if (tmpV != null && tmpV.exists()) tmpV.delete();
+                if (tmpA != null && tmpA.exists()) tmpA.delete();
+                if (tmpOut != null && tmpOut.exists()) tmpOut.delete();
             }
         }
 

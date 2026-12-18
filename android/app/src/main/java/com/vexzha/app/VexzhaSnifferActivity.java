@@ -26,6 +26,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -63,10 +64,12 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
     private final Runnable domScanTask = new Runnable() {
         @Override
         public void run() {
-            if (webView != null && !returned) {
-                webView.evaluateJavascript(HOOK_JS, null);
+            if (webView != null && !returned && !isFinishing() && !isDestroyed()) {
+                try {
+                    webView.evaluateJavascript(HOOK_JS, null);
+                } catch (Throwable ignored) {}
             }
-            if (!returned) {
+            if (!returned && !isFinishing() && !isDestroyed()) {
                 handler.postDelayed(this, 1800);
             }
         }
@@ -138,6 +141,7 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
 
         Button goBtn = makePillButton("Go", Color.parseColor("#262521"), Color.parseColor("#F4F2EC"));
         goBtn.setOnClickListener(v -> {
+            if (isFinishing() || isDestroyed() || webView == null) return;
             String raw = urlBar.getText().toString().trim();
             if (!raw.isEmpty()) {
                 if (!raw.startsWith("http://") && !raw.startsWith("https://")) raw = "https://" + raw;
@@ -174,7 +178,7 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             cm.setAcceptThirdPartyCookies(webView, true);
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
 
         webView.addJavascriptInterface(new SnifferJsBridge(), "VexzhaSnifferHook");
         webView.setWebChromeClient(new WebChromeClient());
@@ -182,9 +186,10 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                if (returned || isFinishing() || isDestroyed()) return;
                 if (url != null) {
                     currentPageUrl = url;
-                    urlBar.setText(url);
+                    if (urlBar != null && !urlBar.hasFocus()) urlBar.setText(url);
                 }
                 view.evaluateJavascript(HOOK_JS, null);
             }
@@ -192,15 +197,17 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                if (returned || isFinishing() || isDestroyed()) return;
                 if (url != null) {
                     currentPageUrl = url;
-                    urlBar.setText(url);
+                    if (urlBar != null && !urlBar.hasFocus()) urlBar.setText(url);
                 }
                 view.evaluateJavascript(HOOK_JS, null);
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                if (returned || isFinishing() || isDestroyed() || req == null) return true;
                 Uri u = req.getUrl();
                 String scheme = u != null && u.getScheme() != null ? u.getScheme().toLowerCase(Locale.US) : "";
                 return !"http".equals(scheme) && !"https".equals(scheme);
@@ -208,11 +215,12 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+                if (req == null || req.getUrl() == null) return super.shouldInterceptRequest(view, req);
                 Uri u = req.getUrl();
                 if (u == null) return super.shouldInterceptRequest(view, req);
                 String url = u.toString();
                 if (isBlockedAd(url)) {
-                    return new WebResourceResponse("text/plain", "utf-8", null);
+                    return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
                 }
                 if (looksLikeMediaStream(url)) {
                     recordStream(url);
@@ -265,7 +273,7 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
             if (!pageDomain.isEmpty()) {
                 cookies = VexzhaCookieActivity.mergeCookieHeaders(cookies, cm.getCookie("https://" + pageDomain));
             }
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
 
         if (!cookies.isEmpty()) {
             if (!pageDomain.isEmpty()) VexzhaCookieActivity.persistCookiesForDomain(this, pageDomain, cookies);
@@ -325,9 +333,9 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
     }
 
     private void recordStream(String url) {
-        if (url == null || isBlockedAd(url) || returned) return;
+        if (url == null || isBlockedAd(url) || returned || isFinishing() || isDestroyed()) return;
         runOnUiThread(() -> {
-            if (returned) return;
+            if (returned || isFinishing() || isDestroyed()) return;
             if (captured.add(url)) {
                 pickBtn.setText("Streams (" + captured.size() + ")");
                 pickBtn.setEnabled(true);
@@ -348,6 +356,7 @@ public class VexzhaSnifferActivity extends AppCompatActivity {
     protected void onDestroy() {
         handler.removeCallbacks(domScanTask);
         if (webView != null) {
+            try { webView.stopLoading(); } catch (Throwable ignored) {}
             webView.destroy();
             webView = null;
         }

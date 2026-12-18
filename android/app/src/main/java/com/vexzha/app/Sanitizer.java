@@ -238,4 +238,19 @@ public final class Sanitizer {
         }
         return out;
     }
+
+    public static String redactThrowable(Throwable t) {
+        if (t == null) return "Unknown error";
+        String msg = t.getMessage();
+        if ((msg == null || msg.trim().isEmpty()) && t.getCause() != null) {
+            Throwable c = t.getCause();
+            String cm = c.getMessage();
+            msg = c.getClass().getSimpleName() + (cm != null && !cm.trim().isEmpty() ? (": " + cm) : "");
+        }
+        String cls = t.getClass().getSimpleName();
+        if (msg == null || msg.trim().isEmpty()) {
+            return cls;
+        }
+        return redactDiagnostic(cls + ": " + msg);
+    }
 }

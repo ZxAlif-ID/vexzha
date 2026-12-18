@@ -49,4 +49,17 @@ public class SanitizerTest {
         assertTrue(redacted.contains("[REDACTED]"));
         assertTrue(redacted.contains("itag=137"));
     }
+
+    @Test
+    public void redactThrowableNeverReturnsBlankAndRedactsSecrets() {
+        String emptyMsg = Sanitizer.redactThrowable(new NullPointerException());
+        assertEquals("NullPointerException", emptyMsg);
+
+        String withCause = Sanitizer.redactThrowable(
+            new IllegalStateException((String) null, new IllegalArgumentException("Cookie: sid=topsecret"))
+        );
+        assertTrue(withCause.contains("IllegalStateException"));
+        assertTrue(withCause.contains("IllegalArgumentException"));
+        assertFalse(withCause.contains("topsecret"));
+    }
 }

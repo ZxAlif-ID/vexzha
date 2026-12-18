@@ -435,20 +435,35 @@ export function initSettingsView(container, openSheet, toast, hooks = {}) {
     });
   }
 
+  function formatEngineSummary(state) {
+    if (!state) return 'Checking native runtime...';
+    const e = state.engines || {};
+    const activeList = [
+      e.vexzhaJs !== false ? 'JS' : '',
+      e.ytDlp ? 'yt-dlp' : '',
+      e.galleryDl ? 'gallery-dl' : '',
+      e.ffmpeg ? 'FFmpeg' : '',
+      e.aria2c ? 'aria2c' : ''
+    ].filter(Boolean);
+    return (state.simulator ? 'Simulator · ' : '') + (activeList.length > 1 ? activeList.join(' · ') : 'JS Fast-Path Active');
+  }
+
+  let engineStatusPromise = null;
   async function refreshEngineStatus() {
-    engineState = await getEngineStatus();
-    const el = container.querySelector('#set-engine-summary');
-    if (el && engineState) {
-      const e = engineState.engines || {};
-      const activeList = [
-        e.vexzhaJs !== false ? 'JS' : '',
-        e.ytDlp ? 'yt-dlp' : '',
-        e.galleryDl ? 'gallery-dl' : '',
-        e.ffmpeg ? 'FFmpeg' : '',
-        e.aria2c ? 'aria2c' : ''
-      ].filter(Boolean);
-      el.textContent = (engineState.simulator ? 'Simulator · ' : '') + (activeList.length > 1 ? activeList.join(' · ') : 'JS Fast-Path Active');
-    }
+    if (engineStatusPromise) return engineStatusPromise;
+    engineStatusPromise = (async () => {
+      try {
+        engineState = await getEngineStatus();
+      } catch {
+        engineState = engineState || { ok: false, engines: { vexzhaJs: true } };
+      } finally {
+        engineStatusPromise = null;
+      }
+      const el = container.querySelector('#set-engine-summary');
+      if (el) el.textContent = formatEngineSummary(engineState);
+      return engineState;
+    })();
+    return engineStatusPromise;
   }
 
   function render() {
@@ -591,7 +606,7 @@ export function initSettingsView(container, openSheet, toast, hooks = {}) {
                 <span class="exp-icon-badge">${iconSvg('cpu', 18)}</span>
                 <div class="exp-row-text">
                   <strong class="exp-row-title">Engine Status</strong>
-                  <span class="exp-row-sub mono" id="set-engine-summary">Checking native runtime...</span>
+                  <span class="exp-row-sub mono" id="set-engine-summary">${escapeHtml(formatEngineSummary(engineState))}</span>
                 </div>
               </div>
               <button type="button" class="btn btn--sm" id="set-update-ext">Update</button>
@@ -654,6 +669,8 @@ export function initSettingsView(container, openSheet, toast, hooks = {}) {
         const res = await updateExtractors();
         toast(res?.ok ? 'Extractors updated cleanly.' : 'Extractor updates apply inside native Android Overpower APK.', res?.ok ? 'info' : 'error');
         refreshEngineStatus();
+      } catch (err) {
+        toast(err?.message || 'Extractor update failed.', 'error');
       } finally {
         btn.disabled = false;
       }
@@ -668,7 +685,12 @@ export function initSettingsView(container, openSheet, toast, hooks = {}) {
     });
 
     container.querySelector('#set-pick-dir').addEventListener('click', async () => {
-      const saf = await pickSaveFolder();
+      let saf = null;
+      try {
+        saf = await pickSaveFolder();
+      } catch {
+        saf = null;
+      }
       if (saf?.uri) {
         saveSettings({ storageTreeUri: saf.uri });
         render();
@@ -788,25 +810,30 @@ export function initSettingsView(container, openSheet, toast, hooks = {}) {
     });
 
     container.querySelector('#set-diag').addEventListener('click', async () => {
-      const d = await dumpDeviceDiagnostics();
-      if (d?.ok) return toast(`Saved log: ${d.path}`);
-      const payload = JSON.stringify({
-        version: APP_VERSION,
-        ua: navigator.userAgent,
-        time: new Date().toISOString(),
-        platforms: (globalThis.VexzhaScrapers?.PLATFORM_CATALOG || []).filter((p) => !p.adult).length || 60
-      }, null, 2);
-      await saveBytesToDevice(new TextEncoder().encode(payload), `vexzha-diag-${Date.now()}.txt`, 'text/plain');
-      toast('Exported diagnostic log.');
+      try {
+        const d = await dumpDeviceDiagnostics();
+        if (d?.ok) return toast(`Saved log: ${d.path}`);
+      } catch {}
+      try {
+        const payload = JSON.stringify({
+          version: APP_VERSION,
+          ua: navigator.userAgent,
+          time: new Date().toISOString(),
+          platforms: (globalThis.VexzhaScrapers?.PLATFORM_CATALOG || []).filter((p) => !p.adult).length || 60
+        }, null, 2);
+        await saveBytesToDevice(new TextEncoder().encode(payload), `vexzha-diag-${Date.now()}.txt`, 'text/plain');
+        toast('Exported diagnostic log.');
+      } catch (err) {
+        toast(err?.message || 'Failed to export diagnostic log.', 'error');
+      }
     });
-
-    refreshEngineStatus();
   }
 
   applyAppearance();
   render();
   return {
     refresh: render,
+    refreshEngineStatus,
     applyAppearance,
     openDomainsCatalog,
     openCookiesManager,

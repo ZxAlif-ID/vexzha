@@ -318,6 +318,7 @@ function applyTabDom(tabName) {
   panels.forEach((p) => { p.hidden = p.dataset.view !== tabName; });
   updateTopbarTitle(tabName);
   if (tabName === 'library') setLibraryBadge(false);
+  if (tabName === 'settings') settingsApi?.refreshEngineStatus?.();
   updateDownloadBubble();
   const activePanel = panels.find((p) => p.dataset.view === tabName);
   activePanel?.focus({ preventScroll: true });
@@ -750,6 +751,7 @@ if (isWebPreviewSimulator()) {
   statusPill?.addEventListener('click', () => {
     switchTab('settings');
     settingsApi?.refresh?.();
+    settingsApi?.refreshEngineStatus?.();
   });
 }
 

@@ -1,6 +1,7 @@
 package com.vexzha.app;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
@@ -98,11 +99,13 @@ public class VexzhaNativePlugin extends Plugin {
         DownloadForegroundService.addStateObserver(stateObserver);
         executor.execute(() -> {
             try {
+                Context ctx = getContext();
+                if (ctx == null) return;
                 if (DownloadForegroundService.getActiveCount() == 0 && BOOT_SWEPT.compareAndSet(false, true)) {
-                    JobRegistry.getInstance(getContext()).reconcileOnBoot();
-                    Publisher.bootSweep(getContext());
+                    JobRegistry.getInstance(ctx).reconcileOnBoot();
+                    Publisher.bootSweep(ctx);
                 }
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
         });
     }
 
@@ -232,8 +235,8 @@ public class VexzhaNativePlugin extends Plugin {
                 out.put("ok", true);
                 out.put("isDark", isDark);
                 call.resolve(out);
-            } catch (Exception e) {
-                call.reject("Failed to update system bars: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("Failed to update system bars: " + Sanitizer.redactThrowable(e));
             }
         });
     }
@@ -305,8 +308,8 @@ public class VexzhaNativePlugin extends Plugin {
                 JSObject out = new JSObject();
                 out.put("ok", true);
                 call.resolve(out);
-            } catch (Exception e) {
-                call.reject("Clipboard write failed: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("Clipboard write failed: " + Sanitizer.redactThrowable(e));
             }
         });
     }
@@ -346,7 +349,13 @@ public class VexzhaNativePlugin extends Plugin {
             intent.putExtra(Intent.EXTRA_MIME_TYPES, mimes.toArray(new String[0]));
         }
 
-        startActivityForResult(call, intent, "onPickFileResult");
+        try {
+            startActivityForResult(call, intent, "onPickFileResult");
+        } catch (ActivityNotFoundException | SecurityException e) {
+            call.reject("No file picker available: " + Sanitizer.redactThrowable(e));
+        } catch (Throwable e) {
+            call.reject("Cannot launch file picker: " + Sanitizer.redactThrowable(e));
+        }
     }
 
     @ActivityCallback
@@ -465,8 +474,8 @@ public class VexzhaNativePlugin extends Plugin {
             JSObject out = new JSObject();
             out.put("ok", true);
             call.resolve(out);
-        } catch (Exception e) {
-            call.reject("Cannot open file: " + e.getMessage());
+        } catch (Throwable e) {
+            call.reject("Cannot open file: " + Sanitizer.redactThrowable(e));
         }
     }
 
@@ -491,8 +500,8 @@ public class VexzhaNativePlugin extends Plugin {
             JSObject out = new JSObject();
             out.put("ok", true);
             call.resolve(out);
-        } catch (Exception e) {
-            call.reject("Cannot share file: " + e.getMessage());
+        } catch (Throwable e) {
+            call.reject("Cannot share file: " + Sanitizer.redactThrowable(e));
         }
     }
 
@@ -550,15 +559,20 @@ public class VexzhaNativePlugin extends Plugin {
     @PluginMethod
     public void listJobs(PluginCall call) {
         executor.execute(() -> {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
             try {
-                JobRegistry reg = JobRegistry.getInstance(getContext());
+                JobRegistry reg = JobRegistry.getInstance(ctx);
                 reg.reconcileOnBoot();
                 org.json.JSONObject root = new org.json.JSONObject();
                 root.put("ok", true);
                 root.put("jobs", reg.listJobsJson());
                 call.resolve(JSObject.fromJSONObject(root));
-            } catch (Exception e) {
-                call.reject("listJobs failed: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("listJobs failed: " + Sanitizer.redactThrowable(e));
             }
         });
     }
@@ -567,11 +581,20 @@ public class VexzhaNativePlugin extends Plugin {
     public void fileExists(PluginCall call) {
         String target = call.getString("uri", call.getString("path", ""));
         executor.execute(() -> {
-            boolean exists = Publisher.fileExists(getContext(), target);
-            JSObject out = new JSObject();
-            out.put("ok", true);
-            out.put("exists", exists);
-            call.resolve(out);
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
+            try {
+                boolean exists = Publisher.fileExists(ctx, target);
+                JSObject out = new JSObject();
+                out.put("ok", true);
+                out.put("exists", exists);
+                call.resolve(out);
+            } catch (Throwable e) {
+                call.reject("fileExists failed: " + Sanitizer.redactThrowable(e));
+            }
         });
     }
 
@@ -634,9 +657,9 @@ public class VexzhaNativePlugin extends Plugin {
                 } finally {
                     inflightCalls.remove(reqId);
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 inflightCalls.remove(reqId);
-                call.reject("HTTP request failed: " + e.getMessage());
+                call.reject("HTTP request failed: " + Sanitizer.redactThrowable(e));
             }
         });
     }
@@ -667,9 +690,14 @@ public class VexzhaNativePlugin extends Plugin {
         }
 
         imageExecutor.execute(() -> {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
             try {
-                Request req = VxImageProxy.buildImageRequest(getContext(), url, referer, userAgent);
-                OkHttpClient client = VxImageProxy.getClient(getContext());
+                Request req = VxImageProxy.buildImageRequest(ctx, url, referer, userAgent);
+                OkHttpClient client = VxImageProxy.getClient(ctx);
                 try (Response resp = client.newCall(req).execute()) {
                     if (!resp.isSuccessful() || resp.body() == null) {
                         call.reject("Image HTTP " + resp.code());
@@ -711,8 +739,8 @@ public class VexzhaNativePlugin extends Plugin {
                     out.put("finalUrl", resp.request().url().toString());
                     call.resolve(out);
                 }
-            } catch (Exception e) {
-                call.reject("fetchImageDataUrl failed: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("fetchImageDataUrl failed: " + Sanitizer.redactThrowable(e));
             }
         });
     }
@@ -783,8 +811,8 @@ public class VexzhaNativePlugin extends Plugin {
                     out.put("headers", respHeaders);
                     call.resolve(out);
                 }
-            } catch (Exception e) {
-                call.reject("Multipart upload failed: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("Multipart upload failed: " + Sanitizer.redactThrowable(e));
             }
         });
     }
@@ -806,28 +834,36 @@ public class VexzhaNativePlugin extends Plugin {
 
         executor.execute(() -> {
             Context ctx = getContext();
-            JobRegistry reg = JobRegistry.getInstance(ctx);
-            cancelReasons.remove(taskId);
-            emitState(reg.startJob(taskId, "native", "http", filename, mime));
-            emitProgress(taskId, "fetching", 0L, 0L, 0, 0L, -1L, "http");
-
-            DownloadForegroundService.acquire(
-                ctx,
-                "native",
-                taskId,
-                "Downloading " + filename,
-                "Connecting...",
-                0,
-                reason -> {
-                    cancelReasons.put(taskId, reason);
-                    Call active = inflightCalls.get(taskId);
-                    if (active != null) active.cancel();
-                }
-            );
-
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
+            JobRegistry reg = null;
             Call okCall = null;
             File staged = null;
+            boolean serviceAcquired = false;
             try {
+                reg = JobRegistry.getInstance(ctx);
+                final JobRegistry activeReg = reg;
+                cancelReasons.remove(taskId);
+                emitState(reg.startJob(taskId, "native", "http", filename, mime));
+                emitProgress(taskId, "fetching", 0L, 0L, 0, 0L, -1L, "http");
+
+                DownloadForegroundService.acquire(
+                    ctx,
+                    "native",
+                    taskId,
+                    "Downloading " + filename,
+                    "Connecting...",
+                    0,
+                    reason -> {
+                        cancelReasons.put(taskId, reason);
+                        Call active = inflightCalls.get(taskId);
+                        if (active != null) active.cancel();
+                    }
+                );
+                serviceAcquired = true;
+
                 Request.Builder rb = new Request.Builder().url(url);
                 boolean hasUa = false;
                 Iterator<String> keys = headersObj.keys();
@@ -879,7 +915,7 @@ public class VexzhaNativePlugin extends Plugin {
                             double sec = Math.max(0.1, (now - startMs) / 1000.0);
                             long speedBps = Math.round(loaded / sec);
                             long etaSec = (total > 0 && speedBps > 0) ? Math.max(0L, (total - loaded) / speedBps) : -1L;
-                            reg.updateProgressInMemory(taskId, "downloading", loaded, Math.max(0L, total), pct);
+                            activeReg.updateProgressInMemory(taskId, "downloading", loaded, Math.max(0L, total), pct);
                             emitProgress(taskId, "downloading", loaded, total, pct, speedBps, etaSec, "http");
                             String detail = total > 0 ? (pct + "%") : ((loaded / 1024) + " KB");
                             DownloadForegroundService.updateProgress(ctx, "native", taskId, "Downloading " + filename, detail, pct);
@@ -914,21 +950,21 @@ public class VexzhaNativePlugin extends Plugin {
                     call.resolve(out);
                 }
             } catch (Publisher.IntegrityException ie) {
-                String diag = Sanitizer.redactDiagnostic(ie.getMessage());
-                emitState(reg.markError(taskId, ie.reasonCode, diag));
+                String diag = Sanitizer.redactThrowable(ie);
+                if (reg != null) emitState(reg.markError(taskId, ie.reasonCode, diag));
                 VexzhaNotifications.showFailed(ctx, taskId, filename, diag);
                 call.reject("Integrity check failed: " + diag);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 boolean cancelled = (okCall != null && okCall.isCanceled())
                     || (e instanceof Publisher.CanceledException)
                     || cancelReasons.containsKey(taskId);
                 if (cancelled) {
                     String reason = cancelReasons.getOrDefault(taskId, JobRegistry.REASON_USER_CANCEL);
-                    emitState(reg.markCanceled(taskId, reason));
+                    if (reg != null) emitState(reg.markCanceled(taskId, reason));
                     call.reject("Download cancelled");
                 } else {
-                    String diag = Sanitizer.redactDiagnostic(e.getMessage());
-                    emitState(reg.markError(taskId, JobRegistry.REASON_NONE, diag));
+                    String diag = Sanitizer.redactThrowable(e);
+                    if (reg != null) emitState(reg.markError(taskId, JobRegistry.REASON_NONE, diag));
                     VexzhaNotifications.showFailed(ctx, taskId, filename, diag);
                     call.reject("Download failed: " + diag);
                 }
@@ -937,7 +973,9 @@ public class VexzhaNativePlugin extends Plugin {
                 cancelReasons.remove(taskId);
                 Publisher.deleteTempFilesForTask(ctx, taskId);
                 if (staged != null && staged.exists()) staged.delete();
-                DownloadForegroundService.release(ctx, "native", taskId);
+                if (serviceAcquired) {
+                    DownloadForegroundService.release(ctx, "native", taskId);
+                }
             }
         });
     }
@@ -952,6 +990,11 @@ public class VexzhaNativePlugin extends Plugin {
         String subdir = call.getString("subdir", "");
         String storageTreeUri = call.getString("storageTreeUri", "");
         executor.execute(() -> {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
             try {
                 String cleanB64 = b64;
                 int commaIdx = cleanB64.indexOf(',');
@@ -963,10 +1006,10 @@ public class VexzhaNativePlugin extends Plugin {
                 Publisher.PublishRequest req = new Publisher.PublishRequest(
                     filename, resolvedMime, mime, subdir, storageTreeUri, saveToPhotos
                 );
-                Publisher.SavedResult saved = Publisher.publishBytes(getContext(), "bytes_" + System.nanoTime(), data, req);
+                Publisher.SavedResult saved = Publisher.publishBytes(ctx, "bytes_" + System.nanoTime(), data, req);
                 if (notify) {
                     VexzhaNotifications.showComplete(
-                        getContext(), "bytes_" + saved.filename, saved.filename, saved.displayPath, saved.uri, saved.mime
+                        ctx, "bytes_" + saved.filename, saved.filename, saved.displayPath, saved.uri, saved.mime
                     );
                 }
                 JSObject out = new JSObject();
@@ -978,8 +1021,8 @@ public class VexzhaNativePlugin extends Plugin {
                 out.put("mime", saved.mime);
                 out.put("bytes", saved.bytes);
                 call.resolve(out);
-            } catch (Exception e) {
-                call.reject("Save bytes failed: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("Save bytes failed: " + Sanitizer.redactThrowable(e));
             }
         });
     }
@@ -999,7 +1042,11 @@ public class VexzhaNativePlugin extends Plugin {
         Intent intent = new Intent(getContext(), VexzhaSnifferActivity.class);
         intent.putExtra("url", targetUrl);
         intent.putExtra("autoGrab", autoGrab);
-        startActivityForResult(call, intent, "onSnifferResult");
+        try {
+            startActivityForResult(call, intent, "onSnifferResult");
+        } catch (Throwable e) {
+            call.reject("Cannot open live sniffer: " + Sanitizer.redactThrowable(e));
+        }
     }
 
     @ActivityCallback
@@ -1035,7 +1082,11 @@ public class VexzhaNativePlugin extends Plugin {
         Intent intent = new Intent(getContext(), VexzhaCookieActivity.class);
         intent.putExtra("domain", domain != null ? domain : "");
         intent.putExtra("url", url != null ? url : "");
-        startActivityForResult(call, intent, "onCookieLoginResult");
+        try {
+            startActivityForResult(call, intent, "onCookieLoginResult");
+        } catch (Throwable e) {
+            call.reject("Cannot open cookie login: " + Sanitizer.redactThrowable(e));
+        }
     }
 
     @ActivityCallback
@@ -1121,7 +1172,7 @@ public class VexzhaNativePlugin extends Plugin {
                 CookieManager cm = CookieManager.getInstance();
                 cm.removeAllCookies(null);
                 cm.flush();
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
         } else {
             String norm = VexzhaCookieActivity.normalizeDomain(rawDomain);
             prefs.edit().remove(norm).apply();
@@ -1137,7 +1188,13 @@ public class VexzhaNativePlugin extends Plugin {
     public void pickSaveDirectory(PluginCall call) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-        startActivityForResult(call, intent, "onPickDirResult");
+        try {
+            startActivityForResult(call, intent, "onPickDirResult");
+        } catch (ActivityNotFoundException | SecurityException e) {
+            call.reject("No directory picker available: " + Sanitizer.redactThrowable(e));
+        } catch (Throwable e) {
+            call.reject("Cannot launch directory picker: " + Sanitizer.redactThrowable(e));
+        }
     }
 
     @ActivityCallback
@@ -1163,15 +1220,20 @@ public class VexzhaNativePlugin extends Plugin {
     public void setRecentsHidden(PluginCall call) {
         boolean hidden = call.getBoolean("hidden", true);
         Activity act = getActivity();
-        if (act != null) {
+        if (act != null && !act.isFinishing() && !act.isDestroyed()) {
             act.runOnUiThread(() -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    act.setRecentsScreenshotEnabled(!hidden);
-                } else if (hidden) {
-                    act.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                } else {
-                    act.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                }
+                if (act.isFinishing() || act.isDestroyed()) return;
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        act.setRecentsScreenshotEnabled(!hidden);
+                    } else if (act.getWindow() != null) {
+                        if (hidden) {
+                            act.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                        } else {
+                            act.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                        }
+                    }
+                } catch (Throwable ignored) {}
             });
         }
         JSObject out = new JSObject();
@@ -1188,15 +1250,20 @@ public class VexzhaNativePlugin extends Plugin {
         }
         final String cleanTarget = target.trim();
         executor.execute(() -> {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
             MediaMetadataRetriever mmr = new MediaMetadataRetriever();
             ParcelFileDescriptor pfd = null;
             try {
-                File dir = new File(getContext().getCacheDir(), "thumbs");
+                File dir = new File(ctx.getCacheDir(), "thumbs");
                 if (!dir.exists()) dir.mkdirs();
                 File outThumb = new File(dir, Math.abs(cleanTarget.hashCode()) + ".jpg");
                 if (!outThumb.exists()) {
                     if (cleanTarget.startsWith("content://")) {
-                        pfd = getContext().getContentResolver().openFileDescriptor(Uri.parse(cleanTarget), "r");
+                        pfd = ctx.getContentResolver().openFileDescriptor(Uri.parse(cleanTarget), "r");
                         if (pfd != null) mmr.setDataSource(pfd.getFileDescriptor());
                     } else if (cleanTarget.startsWith("file://")) {
                         mmr.setDataSource(Uri.parse(cleanTarget).getPath());
@@ -1216,8 +1283,8 @@ public class VexzhaNativePlugin extends Plugin {
                 out.put("thumbUri", outThumb.exists() ? Uri.fromFile(outThumb).toString() : "");
                 out.put("thumbPath", outThumb.getAbsolutePath());
                 call.resolve(out);
-            } catch (Exception e) {
-                call.reject("Thumbnail failed: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("Thumbnail failed: " + Sanitizer.redactThrowable(e));
             } finally {
                 try { mmr.release(); } catch (Exception ignored) {}
                 try { if (pfd != null) pfd.close(); } catch (Exception ignored) {}
@@ -1228,6 +1295,11 @@ public class VexzhaNativePlugin extends Plugin {
     @PluginMethod
     public void dumpDiagnosticLog(PluginCall call) {
         executor.execute(() -> {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Context unavailable");
+                return;
+            }
             try {
                 StringBuilder sb = new StringBuilder();
                 sb.append("Vexzha Diagnostic Report\n");
@@ -1235,8 +1307,12 @@ public class VexzhaNativePlugin extends Plugin {
                 sb.append("Android SDK: ").append(Build.VERSION.SDK_INT).append(" (").append(Build.VERSION.RELEASE).append(")\n");
                 sb.append("Max Heap MB: ").append(Runtime.getRuntime().maxMemory() / (1024 * 1024)).append("\n");
                 sb.append("Engine Ready: ").append(VexzhaEnginePlugin.isReady()).append("\n");
+                String engErr = VexzhaEnginePlugin.getInitError();
+                if (engErr != null && !engErr.isEmpty()) {
+                    sb.append("Engine Init Error: ").append(engErr).append("\n");
+                }
 
-                File lastCrash = new File(new File(getContext().getFilesDir(), "logs"), "last_crash.txt");
+                File lastCrash = new File(new File(ctx.getFilesDir(), "logs"), "last_crash.txt");
                 if (lastCrash.exists()) {
                     sb.append("\n--- Last Crash ---\n");
                     sb.append(new String(java.nio.file.Files.readAllBytes(lastCrash.toPath()), StandardCharsets.UTF_8));
@@ -1248,7 +1324,7 @@ public class VexzhaNativePlugin extends Plugin {
                     name, "text/plain", "text/plain", Sanitizer.BUCKET_DOCUMENTS, "", false
                 );
                 Publisher.SavedResult saved = Publisher.publishBytes(
-                    getContext(), "diag_" + System.nanoTime(), redacted.getBytes(StandardCharsets.UTF_8), req
+                    ctx, "diag_" + System.nanoTime(), redacted.getBytes(StandardCharsets.UTF_8), req
                 );
                 JSObject out = new JSObject();
                 out.put("ok", true);
@@ -1256,8 +1332,8 @@ public class VexzhaNativePlugin extends Plugin {
                 out.put("uri", saved.uri.toString());
                 out.put("displayPath", saved.displayPath);
                 call.resolve(out);
-            } catch (Exception e) {
-                call.reject("Diagnostic dump failed: " + e.getMessage());
+            } catch (Throwable e) {
+                call.reject("Diagnostic dump failed: " + Sanitizer.redactThrowable(e));
             }
         });
     }
